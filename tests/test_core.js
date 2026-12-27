@@ -1,0 +1,116 @@
+// node tests/test_core.js
+const assert = require('node:assert/strict'), test = require('node:test');
+const J = require('../jsonviewer/web/core.js');
+const p = t => J.parse(t).value, err = t => { try { J.parse(t); } catch (e) { return e; } assert.fail('no error for ' + t); };
+const plain = v => J.isMap(v) ? Object.fromEntries([...v].map(([k, x]) => [k, plain(x)])) : Array.isArray(v) ? v.map(plain) : v;
+
+test('strict JSON agrees with JSON.parse, and writing it back round-trips', () => {
+  const docs = ['{}', '[]', '0', '-0.5e-3', 'true', 'null', '""', '"\\u00e9\\n\\t\\"\\\\\\/ \\ud83d\\ude00"', '[1,2,[3,{"a":[]}]]', '{"a":{"b":[1,null,false]},"c":"x"}', ' \r\n[ 1 , 2 ] '];
+  for (const d of docs) { assert.deepEqual(plain(p(d)), JSON.parse(d)); for (const ind of [0, 2, '\t']) assert.equal(J.stringify(p(d), ind), JSON.stringify(JSON.parse(d), null, ind)); }
+});
+test('random documents round-trip', () => {
+  let s = 7; const R = n => (s = (s * 48271) % 2147483647) % n;
+  const mk = d => { const k = R(d > 4 ? 5 : 7); return k === 0 ? R(1e6) / 7 : k === 1 ? 'k"\\\n\u2028é' + R(99) : k === 2 ? R(2) === 1 : k === 3 ? null : k === 4 ? -R(1e9) : k === 5 ? Array.from({ length: R(5) }, () => mk(d + 1)) : Object.fromEntries(Array.from({ length: R(5) }, (_, i) => ['x' + i + R(9), mk(d + 1)])); };
+  for (let i = 0; i < 500; i++) { const o = mk(0), t = JSON.stringify(o, null, R(3)); assert.deepEqual(plain(p(t)), o); assert.equal(J.stringify(p(t), 2), JSON.stringify(o, null, 2)); }
+});
+test('file order, long ids and odd names survive', () => {
+  assert.equal(J.stringify(p('{"10":1,"2":2,"__proto__":3}'), 0), '{"10":1,"2":2,"__proto__":3}');
+  assert.equal(J.stringify(p('[12345678901234567890, 9007199254740993]'), 0), '[12345678901234567890,9007199254740993]');
+  assert.match(J.parse('[12345678901234567890]').notes[0], /Every digit is kept/);
+});
+test('loose input is read and reported', () => {
+  const r = J.parse("// c\n{a: 1, 'b': [1,2,], /* x */ \"c\": None,}");
+  assert.deepEqual(plain(r.value), { a: 1, b: [1, 2], c: null });
+  assert.match(r.notes.join(), /2 comments, 2 trailing commas/);
+  assert.deepEqual(plain(p('```json\n{"a":1}\n```')), { a: 1 });
+  assert.deepEqual(plain(p('const data = {"a":1};')), { a: 1 });
+  assert.deepEqual(plain(p('"{\\"a\\":1}"')), { a: 1 });
+  assert.equal(p('"{not json"'), '{not json');
+  assert.match(J.parse('{"a":1,"a":2}').notes.join(), /twice/);
+  assert.equal(J.stringify(p('[NaN, 1e400]'), 0), '[null,null]');
+});
+test('JSON Lines', () => {
+  const r = J.parse('{"a":1}\n{"a":2}\n\n{"a":3}\n');
+  assert.equal(r.format, 'JSON Lines'); assert.equal(r.value.length, 3);
+  assert.equal(err('{"a":1}\n{"a":2\n').line, 2);
+});
+test('mistakes are placed exactly', () => {
+  const at = (t, l, c, re) => { const e = err(t); assert.deepEqual([e.line, e.col], [l, c], t + ' → ' + e.message); assert.match(e.message, re); assert.equal(e.excerpt[e.caret] ?? '', t.split('\n')[l - 1][c - 1] ?? ''); };
+  at('{"a":1\n "b":2}', 2, 2, /comma is missing/);
+  at('{"a" 1}', 1, 6, /colon/);
+  at('{"a":"x\n}', 1, 6, /not closed/);
+  at('{\n "a":[1,2\n}', 3, 1, /should be a \]/);
+  at('{"a":1', 1, 1, /ends before/);
+  at('[1,,2]', 1, 4, /extra comma/);
+  at('{"a":hello}', 1, 6, /needs quotes/);
+  at('{"a":1}}', 1, 8, /nothing for it to close/);
+  at('[007]', 1, 2, /start with an extra 0/);
+  at('["\\x"]', 1, 3, /escape/);
+  at('[1] x'.replace('[1]', '5'), 1, 3, /more text follows/);
+  assert.match(err('  ').message, /nothing here/);
+  assert.match(err('['.repeat(5000)).message, /nested more/);
+  const long = err('["' + 'x'.repeat(300) + '" 5]'); assert.equal(long.excerpt[long.caret], '5');
+});
+test('tables from every shape', () => {
+  const T = t => { const v = p(t); return J.toTable(v); };
+  let t = T('[{"a":1,"b":{"c":2,"d":[1]}},{"a":3,"e":"x"}]');
+  assert.deepEqual(t.cols.map(c => c.label), ['a', 'b.c', 'b.d', 'e']); assert.deepEqual(t.cellPath(0, 1), [0, 'b', 'c']);
+  t = T('[["x","y"],[1,2],[3,4]]'); assert.deepEqual(t.cols.map(c => c.label), ['x', 'y']); assert.equal(t.rows.length, 2); assert.deepEqual(t.cellPath(0, 1), [1, 1]);
+  t = T('{"d":["a","b"],"v":[1,2],"title":"q"}'); assert.equal(t.kind, 'columns'); assert.deepEqual(t.rows, [['a', 1], ['b', 2]]); assert.deepEqual(t.cellPath(1, 1), ['v', 1]); assert.match(t.note, /1 other field/);
+  t = T('{"u1":{"n":1},"u2":{"n":2}}'); assert.equal(t.kind, 'keyed'); assert.deepEqual(t.cellPath(1, 1), ['u2', 'n']);
+  t = T('{"a":1,"b":2}'); assert.equal(t.kind, 'pairs'); assert.deepEqual(t.cellPath(1, 1), ['b']);
+  assert.equal(T('{"a":1,"b":[{"c":1}]}'), null);
+});
+test('column types', () => {
+  const types = t => Object.fromEntries(J.toTable(p(t)).cols.map(c => [c.label, c.id ? 'id' : c.type]));
+  assert.deepEqual(types('[{"d":"2026-01-02","n":"1.5","z":"007","y":true,"userId":4,"created_at":1700000000,"year":2020},{"d":"2026-02-28T10:00:00Z","n":"2","z":"010","y":false,"userId":5,"created_at":1700000100,"year":2021}]'),
+    { d: 'date', n: 'number', z: 'text', y: 'yes/no', userId: 'id', created_at: 'date', year: 'year' });
+  assert.ok(Number.isNaN(J.dateMs('2026-02-30'))); assert.equal(J.dateMs('2026-01-01T02:00:00+02:00'), Date.UTC(2026, 0, 1));
+});
+test('CSV quotes what it must', () => {
+  assert.equal(J.toCSV(J.toTable(p('[{"a":"x,\\"y\\"","b":null},{"a":"l1\\nl2","b":[1,2]}]'))), 'a,b\r\n"x,""y""",\r\n"l1\nl2","[1,2]"\r\n');
+});
+test('the view fits the data', () => {
+  const v = t => J.suggest(p(t)).view;
+  assert.equal(v('[{"date":"2026-01-01","n":1},{"date":"2026-01-02","n":2},{"date":"2026-01-03","n":4}]'), 'chart');
+  assert.equal(v('{"apples":3,"pears":5,"figs":1}'), 'chart');
+  assert.equal(v('[3,1,4,1,5]'), 'chart');
+  assert.equal(v('[{"id":1,"name":"a","mail":"x"},{"id":2,"name":"b","mail":"y"}]'), 'table');
+  assert.equal(v('[{"id":7,"when":"2026-01-01","n":1},{"id":8,"when":"2026-01-02","n":2},{"id":9,"when":"2026-01-03","n":2},{"id":12,"when":"2026-01-04","n":2}]'), 'table');
+  assert.equal(v('{"nodes":[{"id":"a"},{"id":"b"}],"links":[{"source":"a","target":"b"}]}'), 'diagram');
+  assert.equal(v('{"name":"r","children":[{"name":"x","children":[{"name":"y"}]},{"name":"z"}]}'), 'diagram');
+  assert.equal(v('{"name":"app","version":"1","server":{"port":80,"tls":{"on":true}},"tags":["a","b"]}'), 'tree');
+  assert.equal(v('5'), 'tree'); assert.equal(v('{}'), 'tree'); assert.equal(v('[]'), 'tree');
+});
+test('chart numbers', () => {
+  const t = J.toTable(p('[{"g":"a","v":1},{"g":"a","v":3},{"g":"b","v":10},{"g":"b","v":null}]'));
+  const s = J.suggestChart(t); assert.equal(s.type, 'bar');
+  let d = J.chartData(t, s); assert.deepEqual(d.bars, [{ label: 'b', value: 10, n: 1 }, { label: 'a', value: 2, n: 2 }]); assert.equal(d.title, 'Average v by g'); assert.match(d.notes[0], /1 row/);
+  d = J.chartData(t, { ...s, agg: 'sum' }); assert.equal(d.bars[1].value, 4);
+  const h = J.toTable(p(JSON.stringify(Array.from({ length: 200 }, (_, i) => (i * 37) % 101))));
+  d = J.chartData(h, { type: 'hist', x: 1, ys: [1] }); assert.equal(d.bins.reduce((a, b) => a + b.n, 0), 200);
+  for (const b of d.bins) assert.equal(b.n, Array.from({ length: 200 }, (_, i) => (i * 37) % 101).filter(v => v >= b.x0 && v < b.x1).length);
+  const w = J.toTable(p('[{"t":"2026-01-01","s":"x","y":1},{"t":"2026-01-01","s":"z","y":2},{"t":"2026-01-02","s":"x","y":3},{"t":"2026-01-03","s":"x","y":null},{"t":"2026-01-02","s":"z","y":3}]'));
+  d = J.chartData(w, J.suggestChart(w)); assert.deepEqual(d.series.map(q => [q.name, q.points.map(r => r.y)]), [['x', [1, 3, null]], ['z', [2, 3]]]);
+});
+test('ticks', () => {
+  assert.deepEqual(J.ticks(0, 97), [0, 20, 40, 60, 80, 100]);
+  assert.deepEqual(J.logTicks(1, 1000), [1, 10, 100, 1000]);
+  const y = J.timeTicks(Date.UTC(2020, 0, 1), Date.UTC(2026, 0, 1)); assert.deepEqual(y.map(t => t.label), ['2020', '2021', '2022', '2023', '2024', '2025', '2026'].filter((_, i) => y.length === 7 || i % 2 === 0));
+  assert.ok(J.timeTicks(Date.UTC(1900, 0, 1), Date.UTC(2026, 0, 1)).length <= 8);
+});
+test('networks: Cytoscape, D3 positions, plain edge list', () => {
+  let n = J.findNetwork(p('{"elements":{"nodes":[{"data":{"id":"a","label":"A"}}],"edges":[{"data":{"source":"a","target":"b"}}]}}'));
+  assert.deepEqual(n.nodes.map(x => x.label), ['A', 'b']);
+  n = J.findNetwork(p('{"nodes":[{"name":"x"},{"name":"y"}],"links":[{"source":0,"target":1}]}')); assert.deepEqual([n.nodes.length, n.links[0].s, n.links[0].t], [2, 0, 1]);
+  assert.equal(J.findNetwork(p('[{"from":"a","to":"b"},{"from":"b","to":"c"}]')).nodes.length, 3);
+});
+test('search finds names and values', () => {
+  const r = J.search(p('{"Alpha":{"x":"beta"},"b":[1,"ALPHA"]}'), 'alpha'); assert.deepEqual(r.hits, [['Alpha'], ['b', 1]]);
+});
+test('a 20 MB file opens in reasonable time', () => {
+  const row = i => `{"id":${i},"name":"item ${i}","value":${i / 7},"tags":["a","b"]}`;
+  const t = '[' + Array.from({ length: 300000 }, (_, i) => row(i)).join(',') + ']';
+  const a = Date.now(), v = p(t), b = Date.now(); J.suggest(v); const c = Date.now();
+  console.log(`# ${(t.length / 1e6).toFixed(1)} MB: read ${b - a} ms, choose view ${c - b} ms`); assert.ok(c - a < 15000);
+});
