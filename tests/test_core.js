@@ -93,6 +93,34 @@ test('chart numbers', () => {
   const w = J.toTable(p('[{"t":"2026-01-01","s":"x","y":1},{"t":"2026-01-01","s":"z","y":2},{"t":"2026-01-02","s":"x","y":3},{"t":"2026-01-03","s":"x","y":null},{"t":"2026-01-02","s":"z","y":3}]'));
   d = J.chartData(w, J.suggestChart(w)); assert.deepEqual(d.series.map(q => [q.name, q.points.map(r => r.y)]), [['x', [1, 3, null]], ['z', [2, 3]]]);
 });
+test('a file that describes its own chart is drawn as it says', () => {
+  const chart = o => { const r = p(typeof o === 'string' ? o : JSON.stringify(o)), g = J.suggest(r), t = J.tableAt(r, g.tables[0].path), s = J.suggestChart(t); return { view: g.view, t, s, d: J.chartData(t, s) }; };
+  const pts = [{ x: 0, y: 0, label_position: 'above right' }, { x: 1, y: 21, label_position: 'left of' }, { x: 2, y: 40, label_position: 'above' }];
+  const cal = { diagram: { title: 'Curve', axes: { x: { label: 'Concentration', units: 'mg/L' }, y: { label: 'Peak area', units: 'counts' } }, points: pts, best_fit_line: { equation: 'y = 20.2 x', slope: { value: 20.2, units: 'u' }, intercept: { value: 0 }, label_position: 'below the line near x = 1.5' } } };
+  let c = chart(cal);
+  assert.deepEqual([c.view, c.d.type, c.d.title, c.d.xLabel, c.d.yLabel], ['chart', 'scatter', 'Curve', 'Concentration (mg/L)', 'Peak area (counts)']);
+  assert.deepEqual(c.d.fit, { slope: 20.2, intercept: 0, text: 'y = 20.2 x', below: true, near: 1.5 });
+  assert.deepEqual(c.d.points.map(q => [q.label, q.spot]), [['(0, 0)', 'above right'], ['(1, 21)', 'left of'], ['(2, 40)', 'above']]);
+  // Other columns keep their own names: the file's title and line are not about them.
+  const swapped = J.chartData(c.t, { ...c.s, x: 1, ys: [0] }); assert.equal(swapped.title, 'Concentration against Peak area'); assert.equal(swapped.fit, undefined);
+  // Labels written other ways.
+  const data = [{ x: 1, y: 5 }, { x: 2, y: 7 }, { x: 3, y: 6 }], labels = o => { const q = chart(o); return [q.view, q.d.type, q.d.xLabel, q.d.yLabel]; };
+  assert.deepEqual(labels({ xlabel: 'Time (h)', ylabel: 'OD', data }), ['chart', 'line', 'Time (h)', 'OD']);
+  assert.deepEqual(labels({ data, x_axis: { title: 'Time', unit: 'h' }, y_axis: 'OD' }), ['chart', 'line', 'Time (h)', 'OD']);
+  assert.deepEqual(labels({ data: [{ x: [1, 2, 3], y: [3, 4, 9] }], layout: { title: { text: 'T' }, xaxis: { title: { text: 'Time' } }, yaxis: { title: 'OD' } } }), ['chart', 'line', 'Time', 'OD']);
+  assert.deepEqual(labels({ title: 'T', xLabel: 'Time', yLabel: 'OD', x: [1, 2, 3], y: [3, 4, 9] }), ['chart', 'line', 'Time', 'OD']);
+  assert.deepEqual(labels({ xlabel: 'Time', ylabel: 'OD', data: [[1, 3], [2, 4], [3, 9]] }), ['chart', 'line', 'Time', 'OD']);
+  assert.deepEqual(labels({ xlabel: 'Dose', ylabel: 'Response', data: [{ response: 3, dose: 1 }, { response: 4, dose: 2 }, { response: 9, dose: 3 }] }), ['chart', 'line', 'Dose', 'Response']);
+  c = chart({ xlabel: 'Strain', ylabel: 'Yield (g)', data: [{ x: 'b', y: 1 }, { x: 'a', y: 5 }] }); assert.deepEqual([c.d.type, c.d.groupLabel, c.d.xLabel, c.d.bars.map(b => b.label)], ['bar', 'Strain', 'Yield (g)', ['b', 'a']]);
+  // A label is never put on a column it may not belong to.
+  c = J.tableAt(p('{"xlabel":"Time","ylabel":"OD","data":[{"a":1,"b":2,"c":3},{"a":2,"b":2,"c":4}]}'), ['data']); assert.equal(c.spec, undefined); assert.ok(c.cols.every(k => !k.shown));
+  // Lines: read from the equation when needed, never guessed.
+  const fit = f => { const q = J.tableAt(p(JSON.stringify({ data, fit: f })), ['data']).spec; return q && q.fit && [q.fit.slope, q.fit.intercept]; };
+  assert.deepEqual(fit({ equation: 'y = -1.5e2x + 3' }), [-150, 3]); assert.deepEqual(fit({ equation: 'y = 2·x − 0.5' }), [2, -0.5]); assert.deepEqual(fit({ slope: 2, intercept: 1 }), [2, 1]);
+  assert.equal(fit({ equation: 'y = 2x^2 + 3x' }), undefined); assert.equal(fit({ slope: 2 }), undefined); assert.equal(fit({ equation: 'y = 2 ln(x)' }), undefined);
+  // A small chart inside a larger file does not take over the view.
+  assert.equal(J.suggest(p(JSON.stringify({ main: Array.from({ length: 50 }, (_, i) => ({ id: i, name: 'n' + i, note: 'm' + i })), c: { xlabel: 'a', ylabel: 'b', data } }))).view, 'table');
+});
 test('ticks', () => {
   assert.deepEqual(J.ticks(0, 97), [0, 20, 40, 60, 80, 100]);
   assert.deepEqual(J.logTicks(1, 1000), [1, 10, 100, 1000]);

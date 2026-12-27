@@ -19,6 +19,18 @@ The data in the picture and in the built-in examples is made up.
 | **Diagram** | nested parts, or lists of nodes and links | linked cards, or a network you can drag; save as PNG or SVG |
 | **Text** | never by itself | tidy or compact the JSON, sort names, copy or save |
 
+## Charts that describe themselves
+
+When the file says how its chart should look, the chart follows it. The viewer looks around the data points for:
+
+- a title: `title`
+- axis labels and units: `axes: {x: {label, units}, y: {...}}`, `x_axis` / `y_axis`, `xlabel` / `ylabel`, or a Plotly `layout`
+- a straight line to draw: `best_fit_line`, `trendline`, `regression` or `fit`, with a `slope` and `intercept` or an
+  `equation` such as `y = 2.1 x + 0.3`. The viewer draws the line the file states; it does not fit one itself
+- where each point's label goes: `label_position`, such as `above right`
+
+A label is only used when it is clear which column it belongs to.
+
 ## What it reads
 
 - JSON, and JSON Lines (one value per line)

@@ -174,7 +174,7 @@
   const nameOf = p => p.length ? J.pathStr(p).slice(1).replace(/^\./, '') : 'Whole file';
   function openTable(path, where) { const key = J.pathStr(path); let i = S.tables.findIndex(p => J.pathStr(p) === key); if (i < 0) { S.tables.push(path); i = S.tables.length - 1; } pickTable(i); go(where); }
   function pickTable(i) { S.ti = +i; S.sort = null; S.filter = ''; S.chart = null; }
-  function currentTable() { const p = tablePaths()[S.ti], key = J.pathStr(p); if (!S.cache || S.cache.key !== key) S.cache = { key, t: J.toTable(J.get(S.root, p), p) }; return S.cache.t; }
+  function currentTable() { const p = tablePaths()[S.ti], key = J.pathStr(p); if (!S.cache || S.cache.key !== key) S.cache = { key, t: J.tableAt(S.root, p) }; return S.cache.t; }
   const tableChooser = () => tablePaths().length > 1 ? picker('Data', tablePaths().map((p, i) => [i, nameOf(p)]), S.ti, i => { pickTable(i); render(); }) : null;
   function tableView(v) {
     if (!tablePaths().length) return empty(v, 'Nothing here lines up as a table', 'A table needs a list of similar records. The tree shows everything in this file.', h('button', { class: 'btn primary', onclick: () => go('tree') }, 'Open the tree'));

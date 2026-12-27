@@ -63,13 +63,17 @@
 
     if (d.type === 'bar') {
       if (!d.bars.length) return svg;
-      const bars = d.bars, top = 46, lw = Math.min(W * 0.36, Math.max(...bars.map(b => width(b.label, 13))) + 4);
+      const bars = d.bars, top = d.named ? 68 : 46, lw = Math.min(W * 0.36, Math.max(d.named ? width(d.groupLabel, 13, 500) + 4 : 0, ...bars.map(b => width(b.label, 13))) + 4);
       const row = Math.max(24, Math.min(40, (H - top - 12) / bars.length)), th = Math.min(24, row * 0.64);
       const need = Math.max(H, top + row * bars.length + 12);
       svg.setAttribute('height', need); svg.setAttribute('viewBox', `0 0 ${W} ${need}`); bg.setAttribute('height', need);
       const lo = Math.min(0, ...bars.map(b => b.value)), hi = Math.max(0, ...bars.map(b => b.value)), val = b => J.fmt(b.value);
       const vw = Math.max(...bars.map(b => width(val(b), 12, 500))) + 12, x0 = 14 + lw + 12 + (lo < 0 ? vw : 0), x1 = W - 16 - vw;
       const sx = v => hi === lo ? x0 : x0 + (v - lo) / (hi - lo) * (x1 - x0), z = sx(0);
+      if (d.named) {
+        el('text', { x: 14, y: 56, fill: p.ink, 'font-size': 13, 'font-weight': 500 }, svg, clip(d.groupLabel, z - 28, 13, 500));
+        el('text', { x: z, y: 56, fill: p.ink, 'font-size': 13, 'font-weight': 500 }, svg, clip(d.xLabel, W - z - 14, 13, 500));
+      }
       bars.forEach((b, i) => {
         const y = top + i * row, g = el('g', { class: 'mark' }, svg);
         el('rect', { x: 0, y, width: W, height: row, fill: 'transparent' }, g);
@@ -97,10 +101,10 @@
     if (d.type === 'hist') yt = yt.filter(Number.isInteger);
     ylo = d.log ? Math.min(ylo, yt[0]) : yt[0]; yhi = Math.max(yhi, yt[yt.length - 1]);
     const compact = Math.max(Math.abs(ylo), Math.abs(yhi)) >= 10000, yl = yt.map(v => J.fmtTick(v, compact));
-    const L = 22 + Math.max(...yl.map(s => width(s))), ends = d.type === 'line' && names.length > 1 && names.length <= 4;
+    const L = (d.yLabel ? 40 : 22) + Math.max(...yl.map(s => width(s))), ends = d.type === 'line' && names.length > 1 && names.length <= 4;
     const R = ends ? Math.min(150, Math.max(...names.map(s => width(s, 12, 500))) + 24) : 26;
-    const yTop = top + 18, B = H - 52, X0 = L, X1 = W - R;
-    if (d.yLabel) el('text', { x: 14, y: top + 4, fill: p.dim, 'font-size': 12 }, svg, clip(d.yLabel, W - 40));
+    const yTop = top + 10, B = H - 52, X0 = L, X1 = W - R;
+    if (d.yLabel) el('text', { x: 0, y: 0, transform: `translate(20 ${(yTop + B) / 2}) rotate(-90)`, 'text-anchor': 'middle', fill: p.ink, 'font-size': 13, 'font-weight': 500 }, svg, clip(d.yLabel, B - yTop + 20, 13, 500));
     const time = d.xType === 'date';
     let xt;
     if (time) { if (xlo === xhi) { xlo -= 43200000; xhi += 43200000; } xt = J.timeTicks(xlo, xhi, Math.max(2, Math.floor((X1 - X0) / 95))); }
@@ -119,8 +123,28 @@
     let edge = -Infinity;
     for (const t of xt) { const x = sx(t.x), w = width(t.label) / 2; if (x - w < edge + 10 || x + w > W - 2) continue; edge = x + w; el('path', { d: `M${x} ${B}v5`, stroke: p.axis }, svg); el('text', { x, y: B + 19, 'text-anchor': 'middle', fill: p.dim, 'font-size': 12 }, svg, t.label); }
     if (ylo !== 0 && !d.log) el('path', { d: `M${X0} ${B}H${X1}`, stroke: p.axis }, svg);
-    el('text', { x: (X0 + X1) / 2, y: B + 40, 'text-anchor': 'middle', fill: p.dim, 'font-size': 12 }, svg, clip(d.xLabel + (time && d.zoned ? ' (UTC)' : ''), X1 - X0));
+    el('text', { x: (X0 + X1) / 2, y: B + 40, 'text-anchor': 'middle', fill: p.ink, 'font-size': 13, 'font-weight': 500 }, svg, clip(d.xLabel + (time && d.zoned ? ' (UTC)' : ''), X1 - X0, 13, 500));
     const xText = q => q.raw !== undefined && typeof q.raw === 'string' ? q.raw : time ? new Date(q.x).toISOString().replace('.000Z', 'Z') : d.xType === 'year' ? String(q.x) : J.fmt(q.x);
+
+    // Text on the plot keeps a rim of the background, so a line behind it does not cross the letters.
+    const over = (at, text) => el('text', { fill: p.ink, 'font-size': 12, stroke: p.surface, 'stroke-width': 4, 'stroke-linejoin': 'round', 'paint-order': 'stroke', 'pointer-events': 'none', ...at }, svg, text);
+    const taken = [], hits = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+    let equation = null;
+    if (d.fit) {
+      const f = x => d.fit.slope * x + d.fit.intercept; let path = '', open = false;
+      for (let i = 0; i <= 400; i++) { const x = xlo + (xhi - xlo) * i / 400, y = f(x), ok = y >= ylo - (yhi - ylo) * 1e-9 && y <= yhi + (yhi - ylo) * 1e-9 && (!d.log || y > 0); if (ok) path += `${open ? 'L' : 'M'}${sx(x).toFixed(1)} ${sy(y).toFixed(1)}`; open = ok; }
+      if (path) {
+        el('path', { d: path, class: 'fit', fill: 'none', stroke: p.dim, 'stroke-width': 2, 'stroke-linejoin': 'round' }, svg);
+        const inside = x => x >= xlo && x <= xhi && f(x) >= ylo && f(x) <= yhi && (!d.log || f(x) > 0);
+        const at = [d.fit.near, ...[0.6, 0.5, 0.4, 0.3, 0.7, 0.2, 0.8].map(k => xlo + (xhi - xlo) * k)].find(x => x !== null && inside(x));
+        if (at !== undefined) {
+          const left = (d.fit.slope >= 0) !== d.fit.below, w = width(d.fit.text, 13, 500), y = sy(f(at)) + (d.fit.below ? 20 : -10);
+          const x = Math.max(X0 + 4, Math.min(W - 6 - w, sx(at) + (left ? -w - 6 : 6)));
+          equation = { x, y }; taken.push([x, y - 12, x + w, y + 4]);
+        }
+      }
+    }
+    const equationText = () => { if (equation) over({ x: equation.x, y: equation.y, 'font-size': 13, 'font-weight': 500 }, d.fit.text); };
 
     if (d.type === 'hist') {
       d.bins.forEach(b => {
@@ -136,6 +160,18 @@
       const gi = new Map(names.map((n, i) => [n, colorOf(n, i)]));
       const place = d.points.map(q => ({ q, x: sx(q.x), y: sy(q.y), c: gi.get(q.g) || p.series[0] }));
       for (const o of place) el('circle', { cx: o.x.toFixed(1), cy: o.y.toFixed(1), r, fill: o.c, 'fill-opacity': many ? 0.55 : 0.9, stroke: p.surface, 'stroke-width': many ? 0 : 1.5 }, g);
+      equationText();
+      const dots = place.map(o => [o.x - r - 1, o.y - r - 1, o.x + r + 1, o.y + r + 1]);
+      place.forEach((o, i) => {
+        if (!o.q.label) return;
+        const text = clip(o.q.label, 180, 12), w = width(text), s = o.q.spot, h = /left/.test(s) ? -1 : /right/.test(s) ? 1 : 0, v = /above|top|upper/.test(s) ? -1 : /below|bottom|under|lower/.test(s) ? 1 : 0;
+        // The place the file asks for comes first; another side is used only when that one is already occupied.
+        for (const [a, b] of [[h, v || (h ? 0 : -1)], [-1, -1], [1, 1], [1, 0], [-1, 0], [0, -1], [0, 1]]) {
+          const x = o.x + (a < 0 ? -w - (b ? 5 : 10) : a > 0 ? (b ? 5 : 10) : -w / 2), y = o.y + (b < 0 ? -10 : b > 0 ? 19 : 4), box = [x - 2, y - 11, x + w + 2, y + 3];
+          if (box[0] < X0 || box[2] > W - 2 || box[1] < top - 8 || box[3] > B || taken.some(k => hits(k, box)) || dots.some((k, j) => j !== i && hits(k, box))) continue;
+          taken.push(box); over({ x, y }, text); return;
+        }
+      });
       const ring = el('circle', { r: r + 3, fill: 'none', stroke: p.ink, 'stroke-width': 1.5, visibility: 'hidden' }, svg);
       const pad = el('rect', { x: X0, y: yTop - 8, width: X1 - X0 + 8, height: B - yTop + 14, fill: 'transparent' }, svg);
       pad.addEventListener('pointermove', e => {
@@ -165,6 +201,7 @@
       const e = filled[filled.length - 1]; if (e) last.push({ name: s.name, y: sy(e.y), x: sx(e.x) });
     });
     if (ends) { last.sort((a, b) => a.y - b.y); if (last.every((o, i) => !i || o.y - last[i - 1].y >= 15)) for (const o of last) el('text', { x: o.x + 10, y: o.y + 4, fill: p.ink, 'font-size': 12, 'font-weight': 500 }, svg, clip(o.name, R - 14, 12, 500)); }
+    equationText();
     const cross = el('g', { visibility: 'hidden' }, svg), rule = el('path', { stroke: p.dim }, cross), dots = d.series.map((s, i) => el('circle', { r: 5, fill: colorOf(s.name, i), stroke: p.surface, 'stroke-width': 2 }, cross));
     const maps = d.series.map(s => new Map(s.points.map(q => [q.x, q])));
     const pad = el('rect', { x: X0 - 6, y: yTop, width: X1 - X0 + 12, height: B - yTop, fill: 'transparent', tabindex: 0, role: 'img', 'aria-label': d.title + '. Use the left and right arrow keys to read the values.' }, svg);
