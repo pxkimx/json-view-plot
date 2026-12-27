@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>JSON View &amp; Plot</title>
-<meta name="description" content="Drop or paste JSON and see it as a tree, table, chart, diagram or clean text. Nothing leaves your computer.">
+<meta name="description" content="Drop or paste JSON and see it as a tree, table, chart, diagram or clean text, or compare two files. Nothing leaves your computer.">
 <link rel="icon" href="icon.svg">
 <script src="theme.js"></script>
 <link rel="stylesheet" href="style.css">
@@ -38,7 +38,7 @@
   <section class="drop" id="drop">
     <div class="drop-head">
       <svg viewBox="0 0 48 48" aria-hidden="true"><path d="M24 6v24m0 0-9-9m9 9 9-9M8 32v7a3 3 0 0 0 3 3h26a3 3 0 0 0 3-3v-7"/></svg>
-      <div><strong>Drop a JSON or CSV file here</strong><span>or anywhere in this window</span></div>
+      <div><strong>Drop a JSON or CSV file here</strong><span>or two files, to compare them</span></div>
       <button class="btn primary" id="browse">Choose file…</button>
     </div>
     <label for="paste">Or paste JSON, or cells from a spreadsheet</label>
@@ -63,10 +63,10 @@
   <div id="inspector" hidden></div>
 </div>
 
-<div id="overlay" hidden><div>Drop to open</div></div>
+<div id="overlay" hidden><div id="drop-open">Drop to open</div><div id="drop-join" hidden></div></div>
 <div id="tip" hidden></div>
 <div id="toast" role="status" aria-live="polite"></div>
-<input type="file" id="file" hidden accept=".json,.csv,.tsv,.tab,.jsonl,.ndjson,.geojson,.jsonc,.json5,.ipynb,.cyjs,.topojson,.har,.webmanifest,.map,.txt,application/json,text/csv,text/tab-separated-values,text/plain">
+<input type="file" id="file" hidden multiple accept=".json,.csv,.tsv,.tab,.jsonl,.ndjson,.geojson,.jsonc,.json5,.ipynb,.cyjs,.topojson,.har,.webmanifest,.map,.txt,application/json,text/csv,text/tab-separated-values,text/plain">
 <script src="core.js"></script>
 <script src="samples.js"></script>
 <script src="charts.js"></script>

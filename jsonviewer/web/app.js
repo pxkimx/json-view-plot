@@ -3,7 +3,7 @@
   const J = window.JV, C = window.Charts, $ = id => document.getElementById(id);
   const h = (tag, props = {}, ...kids) => { const e = document.createElement(tag); for (const k in props) { const v = props[k]; if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (k === 'class') e.className = v; else if (k in e && k !== 'role' && !k.startsWith('aria')) e[k] = v; else e.setAttribute(k, v); } e.append(...kids.filter(x => x !== null && x !== undefined && x !== false)); return e; };
   const EDIT_LIMIT = 2e6;
-  const VIEWS = [['tree', 'Tree'], ['table', 'Table'], ['chart', 'Chart'], ['diagram', 'Diagram'], ['text', 'Text']];
+  const VIEWS = [['tree', 'Tree'], ['table', 'Table'], ['chart', 'Chart'], ['diagram', 'Diagram'], ['text', 'Text'], ['compare', 'Compare']];
   let S = null;                 // the open document
   let autoSource = false;       // the source pane opened itself because of a mistake
   const MAX_PANES = 6;
@@ -53,7 +53,7 @@
     let doc = null, error = null; const old = S;
     try { doc = read(text, name, keep && old && old.delimited && !/^\s*[[{]/.test(text)); } catch (e) { if (!(e instanceof J.JsonError)) throw e; error = e; }
     if (doc && doc.delimited && name === 'Pasted JSON') name = 'Pasted table';
-    S = { text, name, error, ...(doc || { root: null, notes: [], stats: { values: 0 }, sug: { view: 'tree', why: '' }, tables: [], delimited: !!(keep && old && old.delimited) }), size: new Blob([text]).size, sel: null, unseen: !doc && (!keep || !old || old.unseen) };
+    S = { text, name, error, ...(doc || { root: null, notes: [], stats: { values: 0 }, sug: { view: 'tree', why: '' }, tables: [], delimited: !!(keep && old && old.delimited) }), size: new Blob([text]).size, sel: null, other: keep && old ? old.other : null, cmp: keep && old ? old.cmp : { by: '', within: '' }, unseen: !doc && (!keep || !old || old.unseen) };
     if (!panes.length) { layout = active = addPane('tree'); arrange(); }
     if (doc) { for (const P of panes) fresh(P, keep); if (!keep || old.unseen) { const twin = panes.find((P, i) => i && P.view === S.sug.view); if (twin) twin.view = panes[0].view; panes[0].view = S.sug.view; activate(panes[0]); } }
     $('landing').hidden = true; $('work').hidden = false; $('tabs').hidden = false; $('toggle-src').hidden = false; $('open-file').hidden = false; document.body.classList.add('open'); document.title = `${name} · JSON View & Plot`;
@@ -62,19 +62,27 @@
   }
   // What one pane remembers. After an edit it keeps its chart, sorting and filter if the table still has the same columns.
   function fresh(P, keep) {
-    const was = keep && P.cache ? { ti: P.ti, chart: P.chart, sort: P.sort, filter: P.filter, lookup: P.lookup, sig: P.cache.t.cols.map(c => c.label).join('\n') } : null;
-    Object.assign(P, { expanded: new Set(), find: '', ti: 0, sort: null, filter: '', chart: null, dia: null, goto: null, cache: null, lookup: '', fitAt: 0 }); expandStart(P);
-    if (was && S.tables[was.ti]) { P.ti = was.ti; if (currentTable(P).cols.map(c => c.label).join('\n') === was.sig) Object.assign(P, { chart: was.chart, sort: was.sort, filter: was.filter, lookup: was.lookup }); else { P.ti = 0; P.cache = null; } }
+    const was = keep && P.cache ? { where: P.cache.e.where, ti: P.ti, chart: P.chart, sort: P.sort, filter: P.filter, lookup: P.lookup, sig: P.cache.t.cols.map(c => c.label).join('\n') } : null;
+    Object.assign(P, { expanded: new Set(), find: '', ti: 0, sort: null, filter: '', chart: null, dia: null, goto: null, cache: null, lookup: '', fitAt: 0, dkind: 'all', dfind: '' }); expandStart(P);
+    if (was && S.tables[was.ti]) { P.ti = was.ti; if (currentTable(P).cols.map(c => c.label).join('\n') === was.sig) { S.tables[was.ti].where = was.where; Object.assign(P, { chart: was.chart, sort: was.sort, filter: was.filter, lookup: was.lookup }); } else { P.ti = 0; P.cache = null; } }
   }
   function expandStart(P) { let n = 0, level = [S.root]; while (level.length) { const next = []; for (const v of level) { if (!J.isBox(v)) continue; n += J.sizeOf(v); if (n > 120 && v !== S.root) return; P.expanded.add(v); for (const x of v.values()) if (J.isBox(x)) next.push(x); } level = next; } }
-  async function openFile(f, extra) {
-    if (!f) return;
-    if (f.size > 400e6) return toast(`${f.name} is ${bytes(f.size)}. The viewer opens files up to 400 MB.`);
+  async function readFile(f) {
+    if (!f) return null;
+    if (f.size > 400e6) { toast(`${f.name} is ${bytes(f.size)}. The viewer opens files up to 400 MB.`); return null; }
     if (f.size > 5e6) { toast(`Reading ${f.name}…`); await new Promise(r => setTimeout(r, 60)); }
     try {
       const b = new Uint8Array(await f.arrayBuffer()), enc = b[0] === 0xFF && b[1] === 0xFE ? 'utf-16le' : b[0] === 0xFE && b[1] === 0xFF ? 'utf-16be' : 'utf-8';
-      openText(new TextDecoder(enc).decode(b), f.name); if (extra) toast(`Opened ${f.name}. Drop one file at a time to see the others.`);
-    } catch (e) { console.error(e); toast(`${f.name} could not be opened: ${e.message}`); }
+      return { text: new TextDecoder(enc).decode(b), name: f.name };
+    } catch (e) { console.error(e); toast(`${f.name} could not be opened: ${e.message}`); return null; }
+  }
+  // One file opens. Two are compared. With `second`, the file joins the one already open.
+  async function openFiles(files, second) {
+    files = [...files]; const a = await readFile(files[0]); if (!a) return;
+    if (second && S && !S.error) return compareWith(a.text, a.name);
+    openText(a.text, a.name); if (files.length < 2) return;
+    if (S.error) return toast(`Correct ${a.name} first, then compare it.`);
+    const b = await readFile(files[1]); if (b) { compareWith(b.text, b.name); if (files.length > 2) toast('The first two files are compared.'); }
   }
   function goHome() { S = null; for (const P of panes) { P.live = null; P.body.replaceChildren(); } $('landing').hidden = false; $('work').hidden = true; $('tabs').hidden = true; $('toggle-src').hidden = true; $('open-file').hidden = true; $('paste').value = ''; $('view-paste').disabled = true; document.body.classList.remove('open'); document.title = 'JSON View & Plot'; showSource(false); C.tip.hide(); }
 
@@ -96,13 +104,14 @@
   const usable = id => id === 'table' || id === 'chart' ? S.tables.length > 0 : id === 'diagram' ? J.isBox(S.root) : true;
   function drawTabs(focus) {
     $('tabs').replaceChildren(...VIEWS.map(([id, label]) => h('button', { role: 'tab', id: 'tab-' + id, 'aria-selected': String(!S.error && active.view === id), class: S.error || !usable(id) ? 'off' : '', disabled: !!S.error, onclick: () => go(id, active, true) }, label)));
-    if (focus) $('tab-' + active.view).focus({ preventScroll: true });
+    const bar = $('tabs'), at = $('tab-' + active.view); if (at.offsetLeft < bar.scrollLeft || at.offsetLeft + at.offsetWidth > bar.scrollLeft + bar.clientWidth) bar.scrollLeft = at.offsetLeft - 20;
+    if (focus) at.focus({ preventScroll: true });
   }
   function render() {
     C.tip.hide(); drawTabs();
     const sum = $('summary'); sum.replaceChildren(h('strong', {}, S.name));
     if (!S.error) {
-      sum.append(h('span', {}, `${S.format}, ${bytes(S.size)}, ${J.plural(S.stats.values, 'value')}, ${J.plural(S.stats.depth, 'level')} deep`), h('span', { class: 'why' }, S.sug.why), presets());
+      sum.append(h('span', {}, `${S.format}, ${bytes(S.size)}, ${J.plural(S.stats.values, 'value')}, ${J.plural(S.stats.depth, 'level')} deep`), h('span', { class: 'why' }, S.other && !S.other.error ? `Compared with ${S.other.name}.` : S.sug.why), presets());
       if (S.notes.length === 1) sum.append(h('details', { open: true }, h('summary', {}, 'Worth knowing'), h('p', {}, S.notes[0])));
       else if (S.notes.length) sum.append(h('details', {}, h('summary', {}, `Worth knowing (${S.notes.length})`), h('ul', {}, ...S.notes.map(n => h('li', {}, n)))));
     } else sum.append(h('span', {}, bytes(S.size)));
@@ -112,7 +121,7 @@
   }
   function renderPane(P) {
     C.tip.hide(); P.live = null; P.body.replaceChildren(); P.pick.value = P.view; P.el.setAttribute('aria-label', VIEWS.find(x => x[0] === P.view)[1]);
-    ({ tree: treeView, table: tableView, chart: chartView, diagram: diagramView, text: textView })[P.view](P.body, P);
+    ({ tree: treeView, table: tableView, chart: chartView, diagram: diagramView, text: textView, compare: compareView })[P.view](P.body, P);
     if (panes.every(Q => Q.view === 'chart' || Q.view === 'text')) $('inspector').hidden = true;
   }
   function go(id, P = active, focus = false) { P.view = id; activate(P); renderPane(P); drawTabs(focus); }
@@ -156,7 +165,7 @@
   }
   const holder = (P, n = layout) => isPane(n) ? null : n.kids.includes(P) ? n : n.kids.map(k => holder(P, k)).find(Boolean) || null;
   // A new pane starts with a view that is not on screen yet and that suits this file.
-  function nextView(P) { const shown = panes.map(Q => Q.view); return [S.sug.view, 'chart', 'table', 'tree', 'text', 'diagram'].find(v => !shown.includes(v) && usable(v)) || P.view; }
+  function nextView(P) { const shown = panes.map(Q => Q.view); return [S.other ? 'compare' : S.sug.view, S.sug.view, 'chart', 'table', 'tree', 'text', 'diagram'].find(v => !shown.includes(v) && usable(v)) || P.view; }
   function split(P, dir) {
     if (panes.length >= MAX_PANES) return toast(`There is room for ${MAX_PANES} panes.`);
     const N = addPane(nextView(P)), up = holder(P); fresh(N); N.ti = P.ti;
@@ -197,11 +206,11 @@
   const empty = (v, title, text, ...btn) => v.append(h('div', { class: 'empty' }, h('h2', {}, title), h('p', {}, text), ...btn));
 
   /* ---------- the strip under a selected value ---------- */
-  function inspect(path, value, P) {
+  function inspect(path, value, P, pair) {
     S.sel = { path, value }; const box = $('inspector'), was = box.hidden; box.hidden = false; box.replaceChildren();
     const size = J.isBox(value) ? (J.isArr(value) ? J.plural(value.length, 'item') : J.plural(value.size, 'field')) : typeof value === 'string' ? `text, ${J.plural([...value].length, 'character')}` : { number: 'number', bigint: 'number', boolean: 'true or false', object: 'null' }[typeof value];
     const full = J.isBox(value) ? null : typeof value === 'string' ? value : J.brief(value, 1e6), line = h('div', { class: 'line' });
-    if (path) line.append(h('code', {}, J.pathStr(path)));
+    if (path) line.append(h('code', {}, J.pathStr(path))); else if (pair) line.append(h('code', {}, J.placeText(pair.where)));
     line.append(h('span', { class: 't-box' }, size), h('span', { class: 'gap' }));
     const btn = (t, f) => line.append(h('button', { class: 'btn small', onclick: f }, t));
     if (typeof value === 'string' && /^https?:\/\/\S+$/i.test(value)) line.append(h('a', { class: 'btn small', href: value, target: '_blank', rel: 'noopener noreferrer', style: 'text-decoration:none;color:inherit' }, 'Open link'));
@@ -210,7 +219,9 @@
     if (J.isBox(value) && J.sizeOf(value) && path && P.view !== 'diagram') btn('Open as diagram', () => { const Q = paneFor('diagram', P); Q.dia = { mode: 'structure', path }; go('diagram', Q); });
     if (path) btn('Copy path', () => copy(J.pathStr(path), 'Path'));
     btn('Copy value', () => copy(J.isBox(value) ? J.stringify(value, 2) : full, 'Value'));
-    box.append(line); if (full !== null) box.append(h('pre', { class: 't-' + J.typeOf(value) }, full.length > 20000 ? full.slice(0, 20000) + '…' : full === '' ? '(empty text)' : full));
+    box.append(line);
+    if (pair) { const say = x => { const s = J.isBox(x) ? J.stringify(x, 2) : typeof x === 'string' ? x || '(empty text)' : J.brief(x, 1e6); return s.length > 20000 ? s.slice(0, 20000) + '…' : s; }; const both = h('div', { class: 'both' }); for (const [name, k, not] of [[S.name, 'x', 'second'], [S.other.name, 'y', 'first']]) both.append(h('div', {}, h('span', {}, name), pair.kind === not ? h('em', {}, 'not there') : h('pre', { class: 't-' + J.typeOf(pair[k]) }, say(pair[k])))); box.append(both); }
+    else if (full !== null) box.append(h('pre', { class: 't-' + J.typeOf(value) }, full.length > 20000 ? full.slice(0, 20000) + '…' : full === '' ? '(empty text)' : full));
     if (path) for (const Q of panes) if (Q !== P && Q.live && Q.live.follow) Q.live.follow(path);   // the other panes show the same place
   }
 
@@ -264,28 +275,52 @@
   function pickTable(i, P) { P.ti = +i; P.sort = null; P.filter = ''; P.chart = null; P.lookup = ''; P.fitAt = 0; }
   function currentTable(P) { const e = S.tables[P.ti]; if (!P.cache || P.cache.e !== e) P.cache = { e, t: J.tableAt(S.root, e.path, e.all) }; return P.cache.t; }
   const tableChooser = P => S.tables.length > 1 ? picker('Data', S.tables.map((t, i) => [i, nameOf(t)]), P.ti, i => { pickTable(i, P); renderPane(P); }) : null;
+  // Ranges of numbers or dates belong to the data, so every pane that shows this table or a chart of it uses the same ones.
+  const whereOf = P => S.tables[P.ti].where || (S.tables[P.ti].where = []);
+  const sameData = P => panes.filter(Q => Q !== P && Q.ti === P.ti && (Q.view === 'table' || Q.view === 'chart'));
+  function filterPicker(P, t) {
+    const where = whereOf(P), left = t.cols.map((c, j) => [j, c.label]).filter(([j]) => J.filterable(t.cols[j]) && !where.some(f => f.j === j)); if (!left.length) return null;
+    return picker('Filter', [['', where.length ? 'Add another…' : 'By number or date…'], ...left], '', j => { where.push({ j: +j, from: '', to: '' }); renderPane(P); sameData(P).forEach(renderPane); const f = P.body.querySelectorAll('.filters .cond'); if (f.length) f[f.length - 1].querySelector('input').focus(); });
+  }
+  function filterStrip(P, t, changed) {
+    const where = whereOf(P); if (!where.length) return null;
+    const entry = S.tables[P.ti], ext = entry.ext = entry.ext || {}, state = h('span', { class: 'count', role: 'status' }), checks = []; let timer;
+    const later = () => { clearTimeout(timer); timer = setTimeout(() => { if (!strip.isConnected) return; changed(); sameData(P).forEach(renderPane); }, t.rows.length > 5e4 ? 350 : 140); };
+    const drop = list => { for (const f of list) where.splice(where.indexOf(f), 1); renderPane(P); sameData(P).forEach(renderPane); };
+    const conds = where.map(f => {
+      const c = t.cols[f.j], date = c.type === 'date', x = ext[f.j] = ext[f.j] || J.extent(t, f.j), clock = date && x.timed && x.hi - x.lo < 3 * 864e5, iso = v => new Date(v).toISOString().slice(0, clock ? 16 : 10).replace('T', ' ');
+      const lo = date ? iso(x.lo) : String(+x.lo.toPrecision(6)), hi = date ? iso(x.hi) : String(+x.hi.toPrecision(6));
+      const field = (k, hint) => { const i = h('input', { type: date ? (clock ? 'datetime-local' : 'date') : 'text', value: f[k] || '', 'aria-label': `${c.label} ${k}`, oninput: () => { f[k] = i.value; later(); } }); if (date) { if (clock) i.step = 1; } else { i.inputMode = 'decimal'; i.placeholder = hint; } return i; };
+      const from = field('from', lo), to = field('to', hi); checks.push(() => { const b = J.bounds(c, f); for (const [i, bad] of [[from, b.badFrom || b.turned], [to, b.badTo || b.turned]]) { i.classList.toggle('bad', bad); i.setAttribute('aria-invalid', String(bad)); } return b.badFrom || b.badTo ? `${c.label}: that is not a number.` : b.turned ? `${c.label}: the first value is larger than the second.` : ''; });
+      return h('span', { class: 'cond' + (date ? ' date' : ''), title: `${c.label} runs from ${lo} to ${hi}${date && x.zoned ? ', in UTC' : ''}` }, h('b', {}, c.label), from, 'to', to, date && x.zoned ? h('span', {}, 'UTC') : null, h('button', { class: 'x', 'aria-label': `Remove the filter on ${c.label}`, title: 'Remove this filter', onclick: () => drop([f]) }, '×'));
+    });
+    const strip = h('div', { class: 'bar filters' }, ...conds, state, where.length > 1 ? h('button', { class: 'btn small', onclick: () => drop([...where]) }, 'Clear filters') : null);
+    strip.tell = (r, rows) => { const wrong = checks.map(f => f()).filter(Boolean); state.textContent = wrong[0] || (r.keep ? `${rows === undefined ? '' : `${rows.toLocaleString('en-US')} of ${J.plural(t.rows.length, 'row')}`}${r.blank ? `${rows === undefined ? '' : ', '}${J.plural(r.blank, 'row')} with no value left out` : ''}` : rows === undefined ? '' : `All ${J.plural(t.rows.length, 'row')}`); };
+    return strip;
+  }
   function tableView(v, P) {
     if (!S.tables.length) return empty(v, 'Nothing here lines up as a table', 'A table needs a list of similar records. The tree shows everything in this file.', h('button', { class: 'btn primary', onclick: () => go('tree', P) }, 'Open the tree'));
     const t = currentTable(P), cols = t.cols, count = h('span', { class: 'count' }); let order;
     const box = searchBox('Filter rows', P.filter, q => { P.filter = q; arrange(); });
-    v.append(h('div', { class: 'bar' }, tableChooser(P), box, count, h('span', { class: 'gap' }), h('button', { class: 'btn small', onclick: () => copy(J.toCSV(t, order).replace(/\r\n/g, '\n'), 'Table') }, 'Copy as CSV'), h('button', { class: 'btn small', onclick: () => save(stem() + '.csv', '\ufeff' + J.toCSV(t, order), 'text/csv') }, 'Save CSV')));
-    const holder = h('div', { style: 'display:contents' }); v.append(holder);
+    const strip = filterStrip(P, t, () => arrange());
+    v.append(h('div', { class: 'bar' }, tableChooser(P), box, filterPicker(P, t), count, h('span', { class: 'gap' }), h('button', { class: 'btn small', onclick: () => copy(J.toCSV(t, order).replace(/\r\n/g, '\n'), 'Table') }, 'Copy as CSV'), h('button', { class: 'btn small', onclick: () => save(stem() + '.csv', '\ufeff' + J.toCSV(t, order), 'text/csv') }, 'Save CSV')));
+    if (strip) v.append(strip); const holder = h('div', { style: 'display:contents' }); v.append(holder);
     const notes = [t.note, t.dropped ? `${J.plural(t.dropped, 'more column is', 'more columns are')} only in the Tree view.` : ''].filter(Boolean); if (notes.length) v.append(h('div', { class: 'note' }, notes.join(' ')));
     const show = x => x === undefined ? '' : J.isBox(x) ? (J.isArr(x) && x.length <= 4 && x.every(y => !J.isBox(y)) ? x.map(y => J.brief(y, 30).replace(/^"|"$/g, '')).join(', ') : J.isArr(x) ? `[${J.plural(x.length, 'item')}]` : `{${J.plural(x.size, 'field')}}`) : typeof x === 'string' ? x : J.brief(x, 60);
     const wide = cols.map((c, j) => { let w = Math.max(C.width(c.label, 13.5, 600) + 34, 64); for (let i = 0; i < Math.min(80, t.rows.length); i++) w = Math.max(w, C.width(show(t.rows[i][j]).slice(0, 60), 13.5) + 26); return Math.min(340, Math.ceil(w)); }), gn = 24 + String(t.rows.length).length * 8, totalW = wide.reduce((a, b) => a + b, gn);
     let selKey = '', selRow = -1;
     function arrange() {
-      const q = P.filter.trim().toLowerCase(); order = [...t.rows.keys()];
+      const q = P.filter.trim().toLowerCase(), f = J.filterRows(t, whereOf(P)); order = f.keep || [...t.rows.keys()]; if (strip) strip.tell(f);
       if (q) order = order.filter(i => t.rows[i].some(x => x !== undefined && (J.isBox(x) ? J.stringify(x, 0) : String(x)).toLowerCase().includes(q)));
       if (P.sort) { const { j, d } = P.sort, c = cols[j], none = x => x === undefined || x === null; order.sort((a, b) => { const x = t.rows[a][j], y = t.rows[b][j]; if (none(x) || none(y)) return none(x) - none(y) || a - b; return d * J.compare(x, y, c) || a - b; }); }
-      count.textContent = q ? `${order.length.toLocaleString('en-US')} of ${J.plural(t.rows.length, 'row')}` : `${J.plural(t.rows.length, 'row')}, ${J.plural(cols.length, 'column')}`; paint();
+      count.textContent = q || f.keep ? `${order.length.toLocaleString('en-US')} of ${J.plural(t.rows.length, 'row')}` : `${J.plural(t.rows.length, 'row')}, ${J.plural(cols.length, 'column')}`; paint();
     }
     let sc, draw;
     function paint() {
       const x = sc ? sc.scrollLeft : 0; sc = h('div', { class: 'scroll', tabindex: 0, role: 'region', 'aria-label': 'Table' }); const grid = h('div', { class: 'grid', role: 'table', 'aria-rowcount': order.length, style: `min-width:${totalW}px` });
       grid.append(h('div', { class: 'ghead', role: 'row' }, h('div', { class: 'gn gh', style: `width:${gn}px;cursor:default` }), ...cols.map((c, j) => { const on = P.sort && P.sort.j === j; return h('button', { class: 'gh', role: 'columnheader', title: `Sort by ${c.label}`, 'aria-sort': on ? (P.sort.d > 0 ? 'ascending' : 'descending') : 'none', style: `width:${wide[j]}px${c.type === 'number' ? ';text-align:right' : ''}`, onclick: () => { P.sort = !on ? { j, d: 1 } : P.sort.d > 0 ? { j, d: -1 } : null; arrange(); } }, h('b', {}, c.label), h('span', {}, on ? (P.sort.d > 0 ? '↑ ' : '↓ ') : '', c.type === 'nested' ? 'list or object' : c.type)); })));
       sc.append(grid); holder.replaceChildren(sc);
-      if (!order.length) grid.append(h('div', { class: 'empty', style: 'position:sticky;left:0' }, h('p', {}, 'No rows match this filter.')));
+      if (!order.length) grid.append(h('div', { class: 'empty', style: 'position:sticky;left:0' }, h('p', {}, 'No rows match.')));
       const q = P.filter.trim().toLowerCase();
       draw = windowed(sc, grid, 32, 46, i => {
         const r = order[i], e = h('div', { class: 'gr' + (r === selRow ? ' sel' : ''), role: 'row' }, h('div', { class: 'gc gn', style: `width:${gn}px` }, String(r + 1)));
@@ -305,9 +340,9 @@
   function chartView(v, P) {
     const none = (title, text) => empty(v, title, text, h('button', { class: 'btn primary', onclick: () => go(S.tables.length ? 'table' : 'tree', P) }, S.tables.length ? 'Open the table' : 'Open the tree'));
     if (!S.tables.length) return none('Nothing here to chart', 'A chart needs a list of numbers, or records that share the same fields.');
-    const t = currentTable(P), cols = t.cols; P.chart = P.chart || J.suggestChart(t);
+    const whole = currentTable(P), cols = whole.cols; P.chart = P.chart || J.suggestChart(whole);
     if (!P.chart) { if (S.tables.length > 1) v.append(h('div', { class: 'bar' }, tableChooser(P))); return none('No numbers to chart in this part', 'None of its columns hold measurements or groups that repeat.'); }
-    const s = P.chart, ix = f => cols.map((c, j) => [j, c.label]).filter(([j]) => f(cols[j])), nums = ix(c => c.type === 'number'), axis = ix(c => ['number', 'date', 'year'].includes(c.type)), cats = ix(c => c.type !== 'empty' && c.type !== 'nested'), groups = ix(c => ['text', 'yes/no', 'mixed'].includes(c.type) && c.distinct > 1 && c.distinct < t.rows.length);
+    const s = P.chart, ix = f => cols.map((c, j) => [j, c.label]).filter(([j]) => f(cols[j])), nums = ix(c => c.type === 'number'), axis = ix(c => ['number', 'date', 'year'].includes(c.type)), cats = ix(c => c.type !== 'empty' && c.type !== 'nested'), groups = ix(c => ['text', 'yes/no', 'mixed'].includes(c.type) && c.distinct > 1 && c.distinct < whole.rows.length), strip = filterStrip(P, whole, () => build());
     const set = p => { P.chart = { ...P.chart, ...p }; renderPane(P); };
     const type = id => {
       const n = { type: id }, first = (list, not) => (list.find(([j]) => cols[j].measure && j !== not) || list.find(([j]) => j !== not) || [-1])[0], ok = (list, j) => list.some(e => e[0] === j), y = s.ys.length && ok(nums, s.ys[0]) ? s.ys[0] : first(nums);
@@ -316,6 +351,10 @@
       else { n.x = ok(axis, s.x) && s.x !== y ? s.x : ((axis.find(([j]) => cols[j].ordered && j !== y) || [first(axis, y)])[0]); n.ys = [y]; n.agg = s.agg === 'count' ? 'mean' : s.agg; if (n.x < 0) return toast('This needs two columns of numbers or dates.'); }
       set(n);
     };
+    build();
+    function build() {                                             // the filter strip stays in place, so typing in it is not interrupted
+    for (const x of [...v.children]) if (x !== strip) x.remove();
+    const sieve = J.filterRows(whole, whereOf(P)), t = J.subset(whole, sieve.keep); if (strip) strip.tell(sieve, t.rows.length);
     const types = [['bar', 'Bars']]; if (axis.length > 1 && nums.length) types.push(['line', 'Line'], ['scatter', 'Dots']); if (nums.length) types.push(['hist', 'Spread']);
     const small = () => P.body.clientWidth < 640 || P.body.clientHeight < 430, narrow = small(), open = P.options ?? !narrow, more = [], AG = Object.entries(J.AGGNAME), xy = s.type === 'line' || s.type === 'scatter';
     if (s.type === 'bar') { more.push(picker('Bars for', cats, s.x, j => set({ x: +j, err: undefined })), picker('showing', AG.filter(([k]) => k === 'count' || nums.length), s.ys.length ? s.agg : 'count', a => set({ agg: a, ys: s.ys.length ? s.ys : [nums[0] ? nums[0][0] : -1].filter(j => j >= 0) }))); if (s.agg !== 'count' && s.ys.length) more.push(picker('of', nums, s.ys[0], j => set({ ys: [+j], err: undefined }))); more.push(picker('Order', [['value', 'Largest first'], ['file', 'As in the file']], s.sort, x => set({ sort: x }))); }
@@ -337,12 +376,14 @@
       if (cols[s.x].type === 'number') more.push(picker('Fit', kinds, J.fitKind(t, s), k => set({ fit: k, type: k === 'none' ? s.type : 'scatter' })));
       const log = h('input', { type: 'checkbox', checked: s.log, onchange: () => set({ log: log.checked }) }); more.push(h('label', {}, log, 'Log scale'));
     }
+    more.push(filterPicker(P, whole));
     const pic = kind => saveSVG(C.draw(d, Math.max(640, plot.clientWidth - 24), Math.max(400, plot.clientHeight - 8), C.PAL.light), stem() + '-chart', kind);
     const bar = h('div', { class: 'bar' }, tableChooser(P), seg(types, s.type, type, 'Kind of chart'), ...(open ? more : []), h('span', { class: 'gap' }), narrow || P.options !== null ? h('button', { class: 'btn small', 'aria-pressed': String(open), onclick: () => { P.options = !open; renderPane(P); } }, 'Options') : null, h('button', { class: 'btn small', onclick: () => pic('png') }, 'Save PNG'), h('button', { class: 'btn small', onclick: () => pic('svg') }, 'Save SVG'));
-    const plot = h('div', { id: 'plot' + P.id, class: 'plot' }); v.append(bar, plot);
-    if (d.fits && d.fits.length) v.append(lookup(P, d, J.nameOf(cols[s.x]), J.nameOf(cols[s.ys[0]]), () => paint()));
+    const plot = h('div', { id: 'plot' + P.id, class: 'plot' }); v.prepend(bar); if (strip && !strip.isConnected) v.append(strip); v.append(plot);
+    if (d.fits && d.fits.length && t.rows.length) v.append(lookup(P, d, J.nameOf(cols[s.x]), J.nameOf(cols[s.ys[0]]), () => paint()));
     if (d.notes.length) v.append(h('div', { class: 'note' }, d.notes.join(' ')));
-    const paint = () => { C.tip.hide(); plot.replaceChildren(C.draw(d, Math.max(260, plot.clientWidth - 24), Math.max(190, plot.clientHeight - 12), undefined, row => { const at = t.rowPath(row); inspect(at, J.get(S.root, at), P); })); }; paint(); P.live = { redraw: paint, resize: () => { if (P.options === null && small() !== narrow && !v.contains(document.activeElement)) renderPane(P); else paint(); } };
+    const paint = () => { C.tip.hide(); if (!t.rows.length) return plot.replaceChildren(h('div', { class: 'empty' }, h('p', {}, 'No rows match the filter.'))); plot.replaceChildren(C.draw(d, Math.max(260, plot.clientWidth - 24), Math.max(190, plot.clientHeight - 12), undefined, row => { const at = t.rowPath(row); inspect(at, J.get(S.root, at), P); })); }; paint(); P.live = { redraw: paint, resize: () => { if (P.options === null && small() !== narrow && !v.contains(document.activeElement)) renderPane(P); else paint(); } };
+    }
   }
   // Reads unknowns off the fitted line: type measured y values, get x.
   function lookup(P, d, xName, yName, repaint) {
@@ -384,21 +425,83 @@
     const draw = windowed(scroll, inner, 20, 8, i => { const e = h('span'); colour(e, lines[i]); return h('div', { class: 'ln' }, h('span', { class: 'no' }, String(i + 1)), e); }); draw.count(lines.length); P.live = { resize: () => draw(true) };
   }
 
+  /* ---------- comparing with a second file ---------- */
+  const short = (s, n = 26) => s.length <= n ? s : s.slice(0, Math.ceil(n / 2) - 1) + '…' + s.slice(-(Math.floor(n / 2)));
+  function compareWith(text, name) {
+    let o; try { const r = J.read(text, name); if (r.delimited && name === 'Pasted JSON') name = 'Pasted table'; o = { text, name, root: r.value }; } catch (e) { if (!(e instanceof J.JsonError)) throw e; o = { text, name, error: e }; }
+    if (o.name === S.name) o.name = o.name.replace(/(\.[^.]+)?$/, ' (2)$1');
+    S.other = o; S.cmp = { by: '', within: '' }; S.diffed = null; for (const P of panes) { P.dkind = 'all'; P.dfind = ''; }
+    const P = paneFor('compare', active); P.view = 'compare'; activate(P); render();
+  }
+  function swapFiles() {
+    const a = S, b = S.other, cmp = S.cmp, views = panes.map(P => P.view), at = active; openText(b.text, b.name); S.other = { text: a.text, name: a.name, root: a.root }; S.cmp = cmp;
+    panes.forEach((P, i) => { P.view = views[i]; }); activate(at); render();
+  }
+  function difference() {
+    const key = S.cmp.by + '\n' + S.cmp.within, n = J.typedNumber(S.cmp.within); if (S.diffed && S.diffed.key === key && S.diffed.other === S.other) return S.diffed.r;
+    const r = J.diff(S.root, S.other.root, { by: S.cmp.by, within: typeof n === 'number' && n > 0 ? n : 0 }); S.diffed = { key, other: S.other, r }; return r;
+  }
+  function compareView(v, P) {
+    const o = S.other;
+    if (!o || o.error) {
+      const box = h('textarea', { spellcheck: false, placeholder: 'Or paste the second one here', 'aria-label': 'Paste the second file' }); box.addEventListener('paste', () => setTimeout(() => { if (box.value.trim()) compareWith(box.value, 'Pasted JSON'); }, 0));
+      const use = h('button', { class: 'btn', onclick: () => { if (box.value.trim()) compareWith(box.value, 'Pasted JSON'); else box.focus(); } }, 'Compare');
+      return v.append(h('div', { class: 'scroll', style: 'display:flex' }, h('div', { class: 'empty second' }, h('h2', {}, o ? `${o.name} could not be read` : 'Compare with a second file'), h('p', {}, o ? `Line ${o.error.line}, character ${o.error.col}: ${o.error.message}` : `See what changed between ${S.name} and another JSON or CSV file. You can also drop the file here.`), h('button', { class: 'btn primary', onclick: () => chooseFile(true) }, 'Choose file…'), box, use)));
+    }
+    const small = () => P.body.clientWidth < 640, narrow = small(), open = P.options ?? !narrow, r = difference(), A = S.name, B = o.name, kinds = { all: r.items.length + r.more, changed: r.changed, first: r.first, second: r.second };
+    const again = () => { for (const Q of panes) if (Q.view === 'compare') renderPane(Q); };
+    const find = searchBox('Find in the differences', P.dfind, q => { P.dfind = q; list(); }), count = h('span', { class: 'count', role: 'status' }), n = J.typedNumber(S.cmp.within);
+    const auto = r.matched.find(m => m.by), options = [['', !S.cmp.by && auto ? `Automatic (${auto.by.join(' and ')})` : 'Automatic'], ['order', 'Position in the list'], ...r.fields.slice(0, 60).map(k => [k, k])];
+    let timer; const within = h('input', { type: 'text', inputMode: 'decimal', class: 'tiny' + (Number.isNaN(n) || n < 0 ? ' bad' : ''), value: S.cmp.within, placeholder: '0', 'aria-label': 'Treat numbers as equal within', oninput: () => { clearTimeout(timer); timer = setTimeout(() => { S.cmp.within = within.value; const at = within.selectionStart, had = document.activeElement === within; again(); if (had) { const i = P.body.querySelector('.tiny'); i.focus(); i.setSelectionRange(at, at); } }, 350); } });
+    const bar = h('div', { class: 'bar' }, seg([['all', `All ${kinds.all.toLocaleString('en-US')}`], ['changed', `Changed ${kinds.changed.toLocaleString('en-US')}`], ['first', `Only in ${narrow ? 'first' : short(A, 20)} ${kinds.first.toLocaleString('en-US')}`], ['second', `Only in ${narrow ? 'second' : short(B, 20)} ${kinds.second.toLocaleString('en-US')}`]], P.dkind, k => { P.dkind = k; renderPane(P); }, 'Which differences'), kinds.all ? find : null, count,
+      ...(open ? [r.matched.length ? picker('Match rows by', options, S.cmp.by, b => { S.cmp.by = b; again(); }) : null, h('label', { title: 'Numbers no further apart than this count as equal' }, 'Equal within', within)] : []), h('span', { class: 'gap' }), narrow || P.options !== null ? h('button', { class: 'btn small', 'aria-pressed': String(open), onclick: () => { P.options = !open; renderPane(P); } }, 'Options') : null, ...(open ? [h('button', { class: 'btn small', onclick: swapFiles }, 'Swap files'), h('button', { class: 'btn small', onclick: () => chooseFile(true) }, 'Other file…')] : []),
+      ...(kinds.all && open ? [h('button', { class: 'btn small', onclick: () => copy(J.diffCSV(shown, A, B).replace(/\r\n/g, '\n'), 'Differences') }, 'Copy as CSV'), h('button', { class: 'btn small', onclick: () => save(`${stem()}-compared.csv`, '\ufeff' + J.diffCSV(shown, A, B), 'text/csv') }, 'Save CSV')] : []));
+    const holder = h('div', { style: 'display:contents' }), notes = [], values = x => J.plural(x, 'value');
+    if (kinds.all) notes.push(`${values(r.same)} ${r.same === 1 ? 'is' : 'are'} the same in both files.`);
+    if (auto) notes.push(`Rows are matched by ${[...new Set(r.matched.filter(m => m.by).map(m => m.by.join(' and ')))].slice(0, 4).join(', ')}.`);
+    if (r.moved) notes.push('Some rows stand in a different order; that is not counted as a difference.');
+    if (kinds.all && S.cmp.by !== 'order' && r.matched.some(m => !m.by)) notes.push('Lists without a field that names each item are matched in order, allowing for items added or removed.');
+    if (r.close) notes.push(`${J.plural(r.close, 'number')} not quite equal, but within ${S.cmp.within.trim()}.`);
+    if (r.more) notes.push(`Only the first ${r.items.length.toLocaleString('en-US')} differences are listed.`);
+    v.append(bar, holder); if (notes.length) v.append(h('div', { class: 'note' }, notes.join(' ')));
+    let shown = r.items, sel = -1, draw = null, scroll;
+    if (!kinds.all) { holder.append(h('div', { class: 'empty' }, h('h2', {}, 'No differences'), h('p', {}, `${A} and ${B} hold the same ${values(r.same)}${r.close ? `, allowing for ${S.cmp.within.trim()} between numbers` : ''}. The order of names inside an object does not count.`))); return; }
+    const pct = p => { const x = Math.abs(p * 100); return `${p < 0 ? '−' : '+'}${x >= 1000 ? Math.round(x).toLocaleString('en-US') : +x.toPrecision(3)}%`; };
+    const how = e => { if (e.kind !== 'changed') return `only in ${e.kind} file`; const c = J.change(e.x, e.y); if (c) return `${c.by < 0 ? '−' : '+'}${J.fmt(Math.abs(c.by))}${c.part === null ? '' : ` (${pct(c.part)})`}`; const s = x => ({ string: 'text', boolean: 'true/false', array: 'list' })[J.typeOf(x)] || J.typeOf(x); return s(e.x) !== s(e.y) ? `${s(e.x)} → ${s(e.y)}` : 'changed'; };
+    function list() {
+      const q = P.dfind.trim().toLowerCase(), hit = x => x !== undefined && (J.isBox(x) ? J.stringify(x, 0) : String(x)).toLowerCase().includes(q); sel = -1;
+      shown = r.items.filter(e => (P.dkind === 'all' || e.kind === P.dkind) && (!q || J.placeText(e.where).toLowerCase().includes(q) || hit(e.x) || hit(e.y))); count.textContent = q ? J.plural(shown.length, 'match', 'matches') : '';
+      scroll = h('div', { class: 'scroll', tabindex: 0, role: 'region', 'aria-label': 'Differences' }); const grid = h('div', { class: 'diff', role: 'table', 'aria-rowcount': shown.length }); scroll.append(grid); holder.replaceChildren(scroll);
+      grid.append(h('div', { class: 'dh', role: 'row' }, ...['Place', A, B, 'Difference'].map(t => h('span', { role: 'columnheader', title: t }, t)))); if (!shown.length) { grid.append(h('div', { class: 'empty', style: 'position:relative' }, h('p', {}, 'Nothing in this group.'))); return; }
+      draw = windowed(scroll, grid, 30, 36, i => {
+        const e = shown[i], cell = (x, not) => not ? h('span', { class: 'none', role: 'cell' }, 'not there') : (() => { const c = h('span', { class: 't-' + (J.isBox(x) ? 'box' : J.typeOf(x)), role: 'cell' }); marked(c, J.brief(x, 160), q); return c; })(), place = h('span', { class: 'place', role: 'cell', title: J.placeText(e.where) }); marked(place, J.placeText(e.where), q);
+        return h('div', { class: `dr ${e.kind}${i === sel ? ' sel' : ''}`, role: 'row', onclick: () => choose(i) }, place, cell(e.x, e.kind === 'second'), cell(e.y, e.kind === 'first'), h('span', { class: 'how', role: 'cell' }, how(e)));
+      }); draw.count(shown.length); scroll.addEventListener('keydown', ev => { const d = ev.key === 'ArrowDown' ? 1 : ev.key === 'ArrowUp' ? -1 : 0; if (!d) return; ev.preventDefault(); choose(Math.max(0, Math.min(shown.length - 1, sel + d))); seen(); });
+    }
+    const seen = () => { const y = 36 + sel * 30; if (y < scroll.scrollTop + 36 || y > scroll.scrollTop + scroll.clientHeight - 30) scroll.scrollTop = Math.max(0, y - scroll.clientHeight / 2); draw(true); };
+    function choose(i) { sel = i; draw(true); const e = shown[i]; inspect(e.a, e.a ? e.x : e.y, P, e); }
+    const follow = path => { if (!path.length) return; const i = shown.findIndex(e => e.a && path.every((k, n) => e.a[n] === k)); sel = i; if (i >= 0) seen(); else if (draw) draw(true); };
+    list(); P.live = { resize: () => { if (small() !== narrow && !v.contains(document.activeElement)) renderPane(P); else if (draw) draw(true); }, follow };
+  }
+
   /* ---------- wiring ---------- */
-  $('home').onclick = goHome; $('browse').onclick = $('open-file').onclick = () => $('file').click(); $('file').onchange = e => { openFile(e.target.files[0]); e.target.value = ''; };
+  let second = false; const chooseFile = as => { second = as; $('file').multiple = !as; $('file').click(); };
+  $('home').onclick = goHome; $('browse').onclick = $('open-file').onclick = () => chooseFile(false); $('file').onchange = e => { openFiles([...e.target.files], second); e.target.value = ''; };
   $('toggle-src').onclick = () => showSource($('source').hidden);
   document.querySelectorAll('[data-theme-set]').forEach(b => b.onclick = () => window.setTheme(b.dataset.themeSet)); addEventListener('themechange', () => { for (const P of panes) if (P.live && P.live.redraw) P.live.redraw(); });
   const paste = $('paste'), openPaste = () => { if (paste.value.trim()) openText(paste.value, 'Pasted JSON'); };
   paste.addEventListener('input', () => { $('view-paste').disabled = !paste.value.trim(); }); paste.addEventListener('paste', () => setTimeout(openPaste, 0)); paste.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) openPaste(); }); $('view-paste').onclick = openPaste;
-  document.addEventListener('paste', e => { if (/^(TEXTAREA|INPUT|SELECT)$/.test(document.activeElement.tagName)) return; const f = e.clipboardData.files[0], t = e.clipboardData.getData('text'); if (t.trim() && !(f && /\.(json|csv|tsv|txt)/i.test(f.name))) openText(t, 'Pasted JSON'); else if (f && /^image\//.test(f.type)) toast('That is a picture. Copy the JSON or the cells as text.'); else if (f) openFile(f); });   // Excel puts a picture of the cells beside their text
+  document.addEventListener('paste', e => { if (/^(TEXTAREA|INPUT|SELECT)$/.test(document.activeElement.tagName)) return; const f = e.clipboardData.files[0], t = e.clipboardData.getData('text'); const join = S && !S.error && active.view === 'compare' && !S.other; if (t.trim() && !(f && /\.(json|csv|tsv|txt)/i.test(f.name))) (join ? compareWith : openText)(t, 'Pasted JSON'); else if (f && /^image\//.test(f.type)) toast('That is a picture. Copy the JSON or the cells as text.'); else if (f) openFiles([...e.clipboardData.files], join); });   // Excel puts a picture of the cells beside their text
   let depth = 0; const hasFile = e => { const t = [...(e.dataTransfer?.types || [])]; return t.includes('Files') || (t.includes('text/plain') && e.target.tagName !== 'TEXTAREA'); };   // moving text inside a text box stays an ordinary drag
-  addEventListener('dragenter', e => { if (hasFile(e)) { e.preventDefault(); depth++; $('overlay').hidden = false; } }); addEventListener('dragover', e => { if (hasFile(e)) e.preventDefault(); }); addEventListener('dragleave', () => { depth = Math.max(0, depth - 1); if (!depth) $('overlay').hidden = true; });
-  addEventListener('drop', e => { depth = 0; $('overlay').hidden = true; if (!hasFile(e)) return; e.preventDefault(); const f = e.dataTransfer.files; if (f.length) openFile(f[0], f.length > 1); else { const t = e.dataTransfer.getData('text/plain'); if (t.trim()) openText(t, 'Dropped text'); } });
+  // With a file open, the left half of the window opens what is dropped and the right half compares it.
+  const joins = e => !!S && !S.error && e.clientX > innerWidth / 2, aim = e => { const two = !!S && !S.error; $('drop-join').hidden = !two; $('drop-open').classList.toggle('on', two && !joins(e)); $('drop-join').classList.toggle('on', joins(e)); };
+  addEventListener('dragenter', e => { if (hasFile(e)) { e.preventDefault(); depth++; aim(e); if (S) $('drop-join').textContent = `Compare with ${short(S.name, 30)}`; $('overlay').hidden = false; } }); addEventListener('dragover', e => { if (hasFile(e)) { e.preventDefault(); aim(e); } }); addEventListener('dragleave', () => { depth = Math.max(0, depth - 1); if (!depth) $('overlay').hidden = true; });
+  addEventListener('drop', e => { depth = 0; $('overlay').hidden = true; if (!hasFile(e)) return; e.preventDefault(); const f = [...e.dataTransfer.files], join = joins(e); if (f.length) openFiles(f, join && f.length === 1); else { const t = e.dataTransfer.getData('text/plain'); if (t.trim()) (join ? compareWith : openText)(t, 'Dropped text'); } });
   $('src-size').addEventListener('pointerdown', e => { if (e.button) return; e.preventDefault(); const d = $('src-size'); d.setPointerCapture(e.pointerId); d.classList.add('on'); const left = $('source').getBoundingClientRect().left, off = e.clientX - $('source').getBoundingClientRect().right, move = m => wide(m.clientX - off - left), up = () => { d.classList.remove('on'); d.removeEventListener('pointermove', move); }; d.addEventListener('pointermove', move); d.addEventListener('pointerup', up, { once: true }); d.addEventListener('pointercancel', up, { once: true }); });
   const wide = px => { $('source').style.width = Math.max(200, Math.min($('panes').clientWidth - 260, px)) + 'px'; };
   $('src-size').addEventListener('keydown', e => { const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0; if (d) { e.preventDefault(); wide($('source').offsetWidth + d * 24); } }); $('src-size').addEventListener('dblclick', () => { $('source').style.width = ''; });
   $('tabs').addEventListener('keydown', e => { const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0; if (d) { const i = VIEWS.findIndex(x => x[0] === active.view); go(VIEWS[(i + d + VIEWS.length) % VIEWS.length][0], active, true); } });
-  $('samples').append(...window.SAMPLES.map(s => h('button', { class: 'btn small', onclick: () => openText(s.text, s.file) }, s.name)));
+  $('samples').append(...window.SAMPLES.map(s => h('button', { class: 'btn small', onclick: () => { openText(s.text, s.file); if (s.with) compareWith(s.with.text, s.with.file); } }, s.name)));
 
   /* ---------- the same five records as text, table, chart and tree ---------- */
   (function morph() {

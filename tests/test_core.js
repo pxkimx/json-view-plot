@@ -195,6 +195,71 @@ test('networks: Cytoscape, D3 positions, plain edge list', () => {
 test('search finds names and values', () => {
   const r = J.search(p('{"Alpha":{"x":"beta"},"b":[1,"ALPHA"]}'), 'alpha'); assert.deepEqual(r.hits, [['Alpha'], ['b', 1]]);
 });
+test('filters by number', () => {
+  const t = J.toTable(p('[{"id":12345678901234567890,"v":1,"s":"2"},{"id":12345678901234567891,"v":2.5,"s":"10"},{"id":12345678901234567892,"v":null,"s":"3"},{"id":12345678901234567893,"v":1250,"s":"4"}]'));
+  const keep = (label, from, to) => J.filterRows(t, [{ j: t.cols.findIndex(c => c.label === label), from, to }]).keep;
+  assert.deepEqual(keep('v', '2.5', ''), [1, 3]); assert.deepEqual(keep('v', '1', '2.5'), [0, 1]); assert.deepEqual(keep('v', '', '1,250'), [0, 1, 3]); assert.deepEqual(keep('v', '2,5', '1e3'), [1]);
+  assert.deepEqual(keep('s', '3', '10'), [1, 2, 3]); assert.deepEqual(keep('id', '12345678901234567891', '12345678901234567892'), [1, 2]);
+  assert.equal(J.filterRows(t, [{ j: 1, from: '0', to: '' }]).blank, 1); assert.equal(keep('v', '', ''), null); assert.equal(keep('v', 'abc', ''), null);
+  assert.equal(J.bounds(t.cols[1], { from: 'abc' }).badFrom, true); assert.equal(J.bounds(t.cols[1], { from: '5', to: '2' }).turned, true); assert.deepEqual(keep('v', '5', '2'), []);
+  const two = J.filterRows(t, [{ j: 1, from: '1' }, { j: 2, from: '4' }]).keep, u = J.subset(t, two); assert.deepEqual(two, [1, 3]); assert.deepEqual(u.cellPath(1, 1), [3, 'v']); assert.deepEqual(u.rowPath(0), [1]);
+});
+test('filters by date', () => {
+  const t = J.toTable(p('[{"date":"2026-11-03"},{"date":"2026-11-04T23:59:59.500Z"},{"date":"2026-11-05T00:30:00+02:00"},{"date":"2026-12-01"},{"date":null}]')), keep = (from, to) => J.filterRows(t, [{ j: 0, from, to }]).keep;
+  assert.equal(t.cols[0].type, 'date'); assert.deepEqual(keep('2026-11-04', '2026-11-04'), [1, 2]); assert.deepEqual(keep('', '2026-11-03'), [0]); assert.deepEqual(keep('2026-11-04T22:31', ''), [1, 3]); assert.deepEqual(keep('2026-11', '2026-11'), [0, 1, 2]);
+  assert.deepEqual(keep('2026-02-31', ''), null); const e = J.extent(t, 0); assert.equal(e.lo, Date.UTC(2026, 10, 3)); assert.ok(e.timed && e.zoned);
+  const s = J.toTable(p('[{"created":1764547200,"v":1},{"created":1764633600,"v":2}]')); assert.deepEqual(J.filterRows(s, [{ j: 0, from: '2025-12-02' }]).keep, [1]);
+});
+test('a filtered chart keeps the colours of its groups and fits only the rows left', () => {
+  const rows = []; for (const [g, m] of [['a', 1], ['b', 2], ['c', 3]]) for (let x = 1; x <= 5; x++) rows.push({ x, g, y: g === 'a' ? 100 + x : m * x + (x === 5 ? 50 : 0) });
+  const t = J.toTable(p(JSON.stringify(rows))), some = J.subset(t, J.filterRows(t, [{ j: 0, to: '4' }, { j: 2, to: '99' }]).keep), base = { x: 0, ys: [2], split: 1, agg: 'mean', sort: 'value', log: false };
+  const d = J.chartData(some, { ...base, type: 'line' }); assert.deepEqual(d.series.map(s => [s.name, s.slot]), [['b', 1], ['c', 2]]);
+  const f = J.chartData(some, { ...base, type: 'scatter', fit: 'line' }).fits; assert.deepEqual(f.map(q => [q.name, +q.slope.toFixed(9), +q.intercept.toFixed(9)]), [['b', 2, 0], ['c', 3, 0]]);
+});
+const D = (a, b, o) => J.diff(p(JSON.stringify(a)), p(JSON.stringify(b)), o), say = r => r.items.map(e => `${e.kind[0]} ${J.placeText(e.where)}`);
+test('comparing: objects', () => {
+  let r = D({ a: 1, b: { c: 'x', d: null }, e: [] }, { b: { d: null, c: 'x' }, e: [], a: 1 }); assert.deepEqual([r.items.length, r.same], [0, 4]);
+  r = D({ a: 1, b: { c: 'x' }, gone: true }, { a: 1.5, b: { c: 'x', n: 2 } }); assert.deepEqual(say(r), ['c a', 's b.n', 'f gone']); assert.deepEqual([r.changed, r.first, r.second, r.same], [1, 1, 1, 1]);
+  assert.deepEqual(say(D({ a: 5 }, { a: '5' })), ['c a']); assert.deepEqual(say(D({ a: [] }, { a: {} })), ['c a']); assert.deepEqual(say(D([1], { a: 1 })), ['c Whole file']); assert.deepEqual(say(D({ a: null }, {})), ['f a']);
+  assert.equal(J.diff(p('{"id":12345678901234567890}'), p('{"id":12345678901234567891}')).changed, 1);
+});
+test('comparing: records are matched by what names them', () => {
+  const row = (id, v) => ({ id, name: 'n' + id, v }), a = [row(1, 5), row(2, 6), row(3, 7)];
+  let r = D(a, [row(1, 5), row(9, 1), row(2, 6.5), row(3, 7)]); assert.deepEqual(say(r), ['s [id 9]', 'c [id 2].v']); assert.deepEqual(r.items[1].a, [1, 'v']); assert.deepEqual(r.items[1].b, [2, 'v']); assert.deepEqual(r.matched[0].by, ['id']);
+  r = D(a, [a[2], a[0], a[1]]); assert.equal(r.items.length, 0); assert.ok(r.moved > 0);
+  r = D(a, [a[2], a[0], a[1]], { by: 'order' }); assert.equal(r.changed, 9); assert.deepEqual(D(a, a, { by: 'name' }).matched[0].by, ['name']); assert.deepEqual(r.fields, ['id', 'name', 'v']);
+  const g = []; for (const s of ['A', 'B']) for (let h = 0; h < 4; h++) g.push({ hour: h, strain: s, od: h / 7 });
+  const g2 = g.filter((_, i) => i !== 2).map(x => ({ ...x })); g2[4].od = 9; r = D(g, g2); assert.deepEqual(r.matched[0].by, ['strain', 'hour']); assert.deepEqual(say(r), ['f [strain A, hour 2]', 'c [strain B, hour 1].od']);
+  const csv = J.read('conc,area\n1,10\n2,20\n', 'a.csv').value; assert.equal(J.diff(csv, p('[{"area":10,"conc":1},{"conc":2,"area":20}]')).items.length, 0);
+});
+test('comparing: plain lists and tolerance', () => {
+  assert.deepEqual(say(D([1, 2, 3, 4], [1, 3, 4, 5])), ['f [1]', 's [3]']); assert.deepEqual(say(D(['a', 'b', 'c'], ['a', 'x', 'c'])), ['c [1]']);
+  assert.deepEqual(say(D([{ t: 'a b', v: [1, 2] }, { q: 1, w: 2 }], [{ z: 0 }, { t: 'a b', v: [1, 3] }, { q: 1, w: 2 }], { by: 'zzz' })), ['s [0]', 'c [0].v[1]']);
+  let r = D({ a: 1, b: 2 }, { a: 1.1, b: 2.2 }, { within: 0.1 }); assert.deepEqual(say(r), ['c b']); assert.equal(r.close, 1);
+  assert.deepEqual(J.change(4, 5), { by: 1, part: 0.25 }); assert.deepEqual(J.change(0, 5), { by: 5, part: null }); assert.deepEqual(J.change(0.3, 0.1), { by: -0.2, part: -0.2 / 0.3 }); assert.equal(J.change('4', 5), null);
+  assert.equal(J.diffCSV(D({ a: 4, b: 'x,y' }, { a: 5 }).items, 'one.json', 'two.json'), 'place,what,one.json,two.json,difference,percent\r\na,changed,4,5,1,25\r\nb,only in one.json,"x,y",,,\r\n');
+});
+test('comparing: every item of random edited lists is accounted for, and the differences rebuild the second list', () => {
+  let s = 11; const R = n => (s = (s * 48271) % 2147483647) % n;
+  for (let k = 0; k < 3000; k++) {
+    const mk = () => k % 3 === 0 ? R(6) : k % 3 === 1 ? { id: R(1e9), v: R(4) } : { u: R(3), w: [R(3), R(3)] }, a = Array.from({ length: R(12) }, mk), b = a.map(x => JSON.parse(JSON.stringify(x)));
+    for (let e = R(5); e > 0; e--) { const at = R(b.length + 1), op = R(3); if (op === 0) b.splice(at, 0, mk()); else if (op === 1) b.splice(at, 1); else if (b[at] !== undefined) b[at] = typeof b[at] === 'number' ? R(6) : { ...b[at], v: 'new' }; }
+    const r = D(a, b, { by: ['', 'order'][R(2)] });
+    const back = JSON.parse(JSON.stringify(a)), drop = new Set(), ins = [], home = new Map(); let fits = true;
+    const set = (path, y) => { let o = back; for (const q of path.slice(0, -1)) o = o[q]; if (path.length) o[path[path.length - 1]] = plain(y); else fits = false; };
+    if (JSON.stringify(a) === JSON.stringify(b)) assert.equal(r.items.length, 0);
+    for (const e of r.items) { const top = e.where[0]; if (!top) { fits = false; continue; } if (e.where.length === 1 && e.kind === 'first') drop.add(e.a[0]); else if (e.where.length === 1 && e.kind === 'second') ins.push([e.b[0], plain(e.y)]); else if (e.kind === 'changed') set(e.a, e.y); else if (e.kind === 'second') { if (e.where.length === 2) back[top.i][e.where[1]] = plain(e.y); else fits = false; } else if (e.where.length === 2) delete back[top.i][e.where[1]]; else fits = false; }
+    if (!fits) continue;
+    const res = back.filter((_, i) => !drop.has(i)); ins.sort((p, q) => p[0] - q[0]).forEach(([j, v]) => res.splice(j, 0, v));
+    if (!r.moved) assert.deepEqual(res, b, JSON.stringify([a, b]));
+  }
+});
+test('comparing long lists stays quick', () => {
+  const big = Array.from({ length: 100000 }, (_, i) => ({ id: i, v: i % 97, s: 'item ' + i })), other = big.filter((_, i) => i % 1000).map(r => r.id % 5000 === 1 ? { ...r, v: -1 } : r);
+  let a = Date.now(), r = J.diff(p(JSON.stringify(big)), p(JSON.stringify(other))); const keyed = Date.now() - a; assert.deepEqual([r.first, r.changed, r.second], [100, 20, 0]);
+  a = Date.now(); r = D(big.map(x => x.s), other.map(x => x.s)); const plainMs = Date.now() - a; assert.deepEqual([r.first, r.changed, r.second], [100, 0, 0]);
+  console.log(`# 100,000 rows compared in ${keyed} ms by id, ${plainMs} ms without`); assert.ok(keyed + plainMs < 15000);
+});
 test('a 20 MB file opens in reasonable time', () => {
   const row = i => `{"id":${i},"name":"item ${i}","value":${i / 7},"tags":["a","b"]}`;
   const t = '[' + Array.from({ length: 300000 }, (_, i) => row(i)).join(',') + ']';

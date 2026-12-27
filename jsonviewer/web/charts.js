@@ -63,7 +63,8 @@
     const svg = el('svg', { xmlns: NS, width: W, height: H, viewBox: `0 0 ${W} ${H}`, 'font-family': FONT, role: 'group', 'aria-label': d.title });
     const bg = el('rect', { width: W, height: H, fill: p.surface }, svg);
     el('text', { x: 14, y: 26, fill: p.ink, 'font-size': 16, 'font-weight': 600 }, svg, clip(d.title, W - 28, 16, 600));
-    const colorOf = (name, i) => name === 'Other' && i === (d.series || d.groups).length - 1 && i > 0 ? p.other : p.series[i];
+    const slot = i => d.series && d.series[i].slot !== undefined ? d.series[i].slot : i;   // a filter may have emptied the groups before this one
+    const colorOf = (name, i) => name === 'Other' && i === (d.series || d.groups).length - 1 && slot(i) > 0 ? p.other : p.series[slot(i)];
 
     const pm = e => e ? ` ± ${J.fmt(e)}` : '';
     if (d.type === 'bar') {
@@ -95,7 +96,8 @@
     /* line, scatter and histogram share a pair of axes */
     let top = 46;
     const names = d.type === 'line' ? d.series.map(s => s.name) : d.groups || [];
-    if (names.length > 1) top = legend(svg, names.map((name, i) => ({ name, i, color: colorOf(name, i) })), 14, 50, W - 28, p, d.type === 'line') + 12;
+    const there = d.type === 'scatter' && new Set(d.points.map(q => q.g));
+    if (names.length > 1 || d.grouped) top = legend(svg, names.map((name, i) => ({ name, i, color: colorOf(name, i) })).filter(n => !there || there.has(n.name)), 14, 50, W - 28, p, d.type === 'line') + 12;
     const pts = d.type === 'line' ? d.series.flatMap(s => s.points.filter(q => q.y !== null)) : d.type === 'scatter' ? d.points : d.bins.map(b => ({ x: b.x0, y: b.n }));
     if (!pts.length) { el('text', { x: W / 2, y: H / 2, 'text-anchor': 'middle', fill: p.dim, 'font-size': 14 }, svg, 'There are no values to draw with these choices.'); return svg; }
     const span = a => { let lo = Infinity, hi = -Infinity; for (const v of a) { if (v < lo) lo = v; if (v > hi) hi = v; } return [lo, hi]; };

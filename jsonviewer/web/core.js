@@ -593,6 +593,173 @@
     return lines.join('\r\n') + '\r\n';
   }
 
+  /* ---------------------------------------------------------------- filters by number or date */
+
+  // A number as people type it: 1,250 or 0.51 or 1e-3; 0,51 is read as a decimal comma. Long whole numbers keep every digit.
+  function typedNumber(text) {
+    let s = text.trim().replace(/^\u2212/, '-').replace(/\s/g, ''); if (!s) return null;
+    if (/^[+-]?\d{1,3}(,\d{3})+(\.\d*)?$/.test(s)) s = s.replace(/,/g, ''); else if (/^[+-]?\d*,\d+$/.test(s)) s = s.replace(',', '.');
+    if (/^[+-]?\d{16,}$/.test(s)) return BigInt(s.replace(/^\+/, ''));
+    return PLAIN.test(s) ? Number(s) : NaN;
+  }
+  // A day, or a day with a time: its first and last millisecond.
+  function typedDate(text) {
+    const s = text.trim(); if (!s) return null;
+    const at = dateMs(s), m = DATE.exec(s); if (!m || Number.isNaN(at)) return { from: NaN, to: NaN };
+    const end = !m[3] ? Date.UTC(+m[1], +m[2], 1) : !m[4] ? at + 864e5 : !m[6] ? at + 6e4 : !m[7] ? at + 1e3 : at + 1;
+    return { from: at, to: end - 1 };
+  }
+  const filterable = c => (c.type === 'number' || c.type === 'date' || c.type === 'year') && c.filled > 0;
+  // One condition { j, from, to } with the ends as typed. An empty end is open; both ends belong to the range.
+  function bounds(c, f) {
+    const date = c.type === 'date', a = date ? typedDate(f.from || '') : typedNumber(f.from || ''), b = date ? typedDate(f.to || '') : typedNumber(f.to || '');
+    const lo = a === null ? null : date ? a.from : a, hi = b === null ? null : date ? b.to : b, bad = x => typeof x === 'number' && Number.isNaN(x);
+    const badFrom = bad(lo), badTo = bad(hi);
+    return { lo: badFrom ? null : lo, hi: badTo ? null : hi, badFrom, badTo, turned: !badFrom && !badTo && lo !== null && hi !== null && lo > hi };
+  }
+  function extent(t, j) {
+    let lo = Infinity, hi = -Infinity, timed = false, zoned = false;
+    for (const r of t.rows) { const v = num(r[j], t.cols[j]); if (Number.isNaN(v)) continue; if (v < lo) lo = v; if (v > hi) hi = v; if (v % 864e5) timed = true; if (typeof r[j] === 'string' && /[+-]\d{2}:?\d{2}$/.test(r[j]) && r[j].includes(':')) zoned = true; }
+    return { lo, hi, timed, zoned };
+  }
+  // The rows that meet every condition. Rows with no value in a filtered column cannot meet one; `blank` counts them.
+  function filterRows(t, where) {
+    const on = (where || []).map(f => ({ j: f.j, c: t.cols[f.j], ...bounds(t.cols[f.j], f) })).filter(f => f.lo !== null || f.hi !== null);
+    if (!on.length) return { keep: null, blank: 0 };
+    const keep = []; let blank = 0;
+    rows: for (let i = 0; i < t.rows.length; i++) {
+      let none = false;
+      for (const f of on) { const raw = t.rows[i][f.j], x = typeof raw === 'bigint' && f.c.type === 'number' ? raw : num(raw, f.c); if (typeof x === 'number' && Number.isNaN(x)) none = true; else if ((f.lo !== null && x < f.lo) || (f.hi !== null && x > f.hi)) continue rows; }
+      if (none) blank++; else keep.push(i);
+    }
+    return { keep, blank };
+  }
+  function subset(t, keep) {
+    if (!keep) return t;
+    return { ...t, whole: t, rows: keep.map(i => t.rows[i]), rowKeys: keep.map(i => t.rowKeys[i]), rowPath: r => t.rowPath(keep[r]), cellPath: (r, c) => t.cellPath(keep[r], c) };
+  }
+
+  /* ---------------------------------------------------------------- comparing two files */
+
+  const isNum = x => typeof x === 'number' || typeof x === 'bigint';
+  const LABELNAME = /(^|[^a-z])(name|label|title|sample|strain|gene|symbol|well|site|group|condition|treatment|accession)([^a-z]|$)/i;
+  const idOf = x => typeof x === 'string' ? 's' + x : 'n' + String(x);
+  const MAXDIFF = 200000;
+
+  /* Lists what differs between a and b. Names in objects are matched by name, whatever their order. Lists are matched
+     by a field that identifies each record, or otherwise by finding the longest run of items both lists share.
+     opts.by: '' chooses, 'order' matches item 1 with item 1, or a field name; opts.within: numbers this close are equal.
+     Each entry: { kind: 'changed' | 'first' | 'second', where: [steps to show], a: path or null, b: path or null, x, y } */
+  function diff(a, b, opts = {}) {
+    const by = opts.by || '', within = opts.within || 0, out = [], matched = [], fields = new Map();
+    let same = 0, close = 0, more = 0, changed = 0, first = 0, second = 0, moved = 0;
+    const add = e => { if (e.kind === 'changed') changed++; else if (e.kind === 'first') first++; else second++; if (out.length < MAXDIFF) out.push(e); else more++; };
+    const near = (x, y) => within > 0 && Math.abs(Number(x) - Number(y)) <= within * (1 + 1e-12) + Number.EPSILON * 4 * Math.max(Math.abs(Number(x)), Math.abs(Number(y)));
+    const eq = (x, y) => x === y || (isNum(x) && isNum(y) && (x == y || near(x, y)));      // == so that a long id read as BigInt equals the same Number
+    const equal = (x, y) => {
+      if (!isBox(x) || !isBox(y)) return !isBox(x) && !isBox(y) && eq(x, y);
+      if (isArr(x) !== isArr(y) || sizeOf(x) !== sizeOf(y)) return false;
+      if (isArr(x)) return x.every((v, i) => equal(v, y[i]));
+      for (const [k, v] of x) if (!y.has(k) || !equal(v, y.get(k))) return false; return true;
+    };
+    const total = v => { let n = 0; const todo = [v]; while (todo.length) { const x = todo.pop(); if (isBox(x) && sizeOf(x)) for (const y of x.values()) todo.push(y); else n++; } return n; };
+    const canon = v => isBox(v) ? stringify(v, 0, true) : idOf(v) + typeof v;
+
+    function walk(x, y, pa, pb, where) {
+      if (isMap(x) && isMap(y)) {
+        if (!x.size && !y.size) { same++; return; }
+        for (const [k, v] of x) if (y.has(k)) walk(v, y.get(k), pa.concat(k), pb.concat(k), where.concat(k)); else add({ kind: 'first', where: where.concat(k), a: pa.concat(k), b: null, x: v });
+        for (const [k, v] of y) if (!x.has(k)) add({ kind: 'second', where: where.concat(k), a: null, b: pb.concat(k), y: v });
+      } else if (isArr(x) && isArr(y)) list(x, y, pa, pb, where);
+      else if (!isBox(x) && !isBox(y) && eq(x, y)) { same++; if (x != y) close++; }
+      else add({ kind: 'changed', where, a: pa, b: pb, x, y });
+    }
+
+    // Pairs of positions [i, j] in the order they should be listed; -1 where the other list has no such item.
+    function list(x, y, pa, pb, where) {
+      if (!x.length && !y.length) { same++; return; }
+      const recs = l => l.length && l.every(isMap); let pairs, name = null;
+      if (recs(x) && recs(y)) {
+        const c = identifiers(x, y); for (const k of c.usable) fields.set(k, (fields.get(k) || 0) + 1);
+        const pick = by === 'order' ? null : by && c.usable.includes(by) ? [by] : c.best;
+        if (pick) { pairs = keyed(x, y, pick); name = r => pick.map(k => `${k} ${brief(r.get(k), 40).replace(/^"|"$/g, '')}`).join(', '); matched.push({ where, by: pick }); }
+      }
+      if (!pairs) { pairs = by === 'order' ? Array.from({ length: Math.max(x.length, y.length) }, (_, i) => [i < x.length ? i : -1, i < y.length ? i : -1]) : align(x, y); if (x.length !== y.length || x.length > 1) matched.push({ where, by: null }); }
+      for (const [i, j] of pairs) {
+        const at = where.concat({ i, j, name: name && name(i >= 0 ? x[i] : y[j]) });
+        if (j < 0) add({ kind: 'first', where: at, a: pa.concat(i), b: null, x: x[i] }); else if (i < 0) add({ kind: 'second', where: at, a: null, b: pb.concat(j), y: y[j] });
+        else walk(x[i], y[j], pa.concat(i), pb.concat(j), at);
+      }
+    }
+
+    // Fields whose value names each record: present and different in every record of both lists.
+    function identifiers(x, y) {
+      const n = x.length, simple = v => typeof v === 'string' ? v !== '' : isNum(v), names = [...x[0].keys()].filter(k => simple(x[0].get(k))).slice(0, 60);
+      const column = k => { const read = l => { const s = []; for (const r of l) { const v = r.get(k); if (!simple(v)) return null; s.push(idOf(v)); } return s; }; const p = read(x), q = p && read(y); return q && { k, p, q }; };
+      const cols = names.map(column).filter(Boolean), shared = (p, q) => { const s = new Set(p); if (s.size < p.length) return -1; const u = new Set(q); if (u.size < q.length) return -1; let c = 0; for (const v of u) if (s.has(v)) c++; return c / Math.min(n, y.length); };
+      const rank = c => IDNAME.test(words(c.k)) ? 0 : LABELNAME.test(words(c.k)) ? 1 : c.p[0][0] === 's' ? 2 : ORDERNAME.test(words(c.k)) || TIMENAME.test(words(c.k)) ? 3 : 9;
+      const one = cols.map(c => ({ c, r: rank(c), s: shared(c.p, c.q) })), usable = one.filter(e => e.s >= 0).map(e => e.c.k);
+      let best = one.filter(e => e.r < 9 && e.s >= 0.5).sort((e, f) => e.r - f.r || f.s - e.s)[0]; if (best) return { usable, best: [best.c.k] };
+      const parts = one.filter(e => e.r < 9).sort((e, f) => e.r - f.r).slice(0, 6);
+      for (let i = 0; i < parts.length; i++) for (let j = i + 1; j < parts.length; j++) { const e = parts[i].c, f = parts[j].c, join = (p, q) => p.map((v, m) => v + '\u0000' + q[m]); if (shared(join(e.p, f.p), join(e.q, f.q)) >= 0.5) return { usable, best: [e.k, f.k] }; }
+      return { usable, best: null };
+    }
+    function keyed(x, y, pick) {
+      const id = r => pick.map(k => idOf(r.get(k))).join('\u0000'), at = new Map(y.map((r, j) => [id(r), j])), pairs = x.map((r, i) => { const j = at.get(id(r)); return [i, j === undefined ? -1 : j]; });
+      const used = new Set(pairs.map(p => p[1])), after = new Map(); let last = -1;            // items only in the second list come after their neighbour there
+      y.forEach((_, j) => { if (used.has(j)) last = j; else { if (!after.has(last)) after.set(last, []); after.get(last).push([-1, j]); } });
+      let high = -1; for (const p of pairs) if (p[1] >= 0) { if (p[1] < high) moved++; high = Math.max(high, p[1]); }
+      return (after.get(-1) || []).concat(pairs.flatMap(p => p[1] >= 0 && after.has(p[1]) ? [p, ...after.get(p[1])] : [p]));
+    }
+    function align(x, y) {
+      const ids = new Map(), code = v => { const c = canon(v); if (!ids.has(c)) ids.set(c, ids.size); return ids.get(c); }, A = x.map(code), B = y.map(code), pairs = [];
+      const gap = (i0, i1, j0, j1) => {                             // what is left between equal items: pair the most alike, in order
+        const p = i1 - i0, q = j1 - j0;
+        if (!p || !q || p === q || p * q > 40000) { const m = Math.min(p, q); for (let k = 0; k < m; k++) pairs.push([i0 + k, j0 + k]); for (let k = m; k < p; k++) pairs.push([i0 + k, -1]); for (let k = m; k < q; k++) pairs.push([-1, j0 + k]); return; }
+        const W = q + 1, best = new Float64Array((p + 1) * W), sim = (i, j) => alike(x[i0 + i], y[j0 + j]);
+        const S = new Float64Array(p * q); for (let i = 0; i < p; i++) for (let j = 0; j < q; j++) S[i * q + j] = sim(i, j);
+        for (let i = p - 1; i >= 0; i--) for (let j = q - 1; j >= 0; j--) best[i * W + j] = Math.max(best[(i + 1) * W + j], best[i * W + j + 1], S[i * q + j] > 0 ? S[i * q + j] + best[(i + 1) * W + j + 1] : 0);
+        let i = 0, j = 0; while (i < p || j < q) { if (i < p && j < q && S[i * q + j] > 0 && best[i * W + j] === S[i * q + j] + best[(i + 1) * W + j + 1]) pairs.push([i0 + i++, j0 + j++]); else if (i < p && (j >= q || best[i * W + j] === best[(i + 1) * W + j])) pairs.push([i0 + i++, -1]); else pairs.push([-1, j0 + j++]); }
+      };
+      const run = (i0, i1, j0, j1) => {
+        while (i0 < i1 && j0 < j1 && A[i0] === B[j0]) pairs.push([i0++, j0++]);
+        let end = 0; while (i0 < i1 - end && j0 < j1 - end && A[i1 - 1 - end] === B[j1 - 1 - end]) end++;
+        const I = i1 - end, K = j1 - end, p = I - i0, q = K - j0;
+        if (!p || !q) gap(i0, I, j0, K);
+        else if (p * q <= 4e6) {
+          const W = q + 1, L = new Uint32Array((p + 1) * W); for (let i = p - 1; i >= 0; i--) for (let j = q - 1; j >= 0; j--) L[i * W + j] = A[i0 + i] === B[j0 + j] ? L[(i + 1) * W + j + 1] + 1 : Math.max(L[(i + 1) * W + j], L[i * W + j + 1]);
+          let i = 0, j = 0, gi = 0, gj = 0; while (i < p && j < q) { if (A[i0 + i] === B[j0 + j]) { gap(i0 + gi, i0 + i, j0 + gj, j0 + j); pairs.push([i0 + i, j0 + j]); gi = ++i; gj = ++j; } else if (L[(i + 1) * W + j] >= L[i * W + j + 1]) i++; else j++; }
+          gap(i0 + gi, I, j0 + gj, K);
+        } else {                                                    // very long lists: hold on to the items that occur once in each
+          const once = (l, s, e) => { const m = new Map(); for (let k = s; k < e; k++) m.set(l[k], m.has(l[k]) ? -1 : k); return m; }, u = once(A, i0, I), w = once(B, j0, K), both = [];
+          for (const [c, i] of u) if (i >= 0 && w.get(c) >= 0) both.push([i, w.get(c)]);
+          const tails = [], prev = new Int32Array(both.length); both.forEach((e, k) => { let lo = 0, hi = tails.length; while (lo < hi) { const m = (lo + hi) >> 1; if (both[tails[m]][1] < e[1]) lo = m + 1; else hi = m; } prev[k] = lo ? tails[lo - 1] : -1; tails[lo] = k; });
+          const chain = []; for (let k = tails.length ? tails[tails.length - 1] : -1; k >= 0; k = prev[k]) chain.push(both[k]); chain.reverse();
+          if (!chain.length) gap(i0, I, j0, K); else { let i = i0, j = j0; for (const [ci, cj] of chain) { run2(i, ci, j, cj); pairs.push([ci, cj]); i = ci + 1; j = cj + 1; } run2(i, I, j, K); }
+        }
+        for (let k = end; k > 0; k--) pairs.push([i1 - k, j1 - k]);
+      };
+      const run2 = (i0, i1, j0, j1) => { if (i0 < i1 || j0 < j1) run(i0, i1, j0, j1); };
+      run(0, x.length, 0, y.length); return pairs;
+    }
+    function alike(x, y) {                                          // 0 to 1: the share of fields or items that agree
+      if (isMap(x) && isMap(y)) { let n = 0, names = 0; for (const [k, v] of x) if (y.has(k)) { names++; if (equal(v, y.get(k))) n++; } const all = x.size + y.size - names; return all ? (n + 0.1 * names) / (1.1 * all) : 1; }
+      if (isArr(x) && isArr(y)) { const m = Math.max(x.length, y.length); let n = 0; for (let i = 0; i < Math.min(x.length, y.length); i++) if (equal(x[i], y[i])) n++; return m ? (n + 0.1) / (m + 0.1) : 1; }
+      return isBox(x) || isBox(y) ? 0 : typeof x === typeof y ? 0.1 : 0;
+    }
+
+    walk(a, b, [], [], []);
+    return { items: out, more, same, close, moved, changed, first, second, matched, fields: [...fields.keys()] };
+  }
+  const placeText = where => where.length ? where.map((p, k) => typeof p !== 'object' ? (/^[A-Za-z_$][\w$]*$/.test(p) ? (k ? '.' : '') + p : `[${JSON.stringify(p)}]`) : p.name ? `[${p.name}]` : `[${p.i >= 0 ? p.i : p.j}]`).join('') : 'Whole file';
+  // For two numbers, how far the second is from the first.
+  function change(x, y) { if (!isNum(x) || !isNum(y)) return null; if (typeof x === 'bigint' && typeof y === 'bigint') return { by: Number(y - x), part: x ? Number(y - x) / Math.abs(Number(x)) : null }; const by = +(Number(y) - Number(x)).toPrecision(12); return { by, part: Number(x) ? by / Math.abs(Number(x)) : null }; }
+  function diffCSV(items, nameA, nameB) {
+    const q = x => { const s = x === undefined ? '' : isBox(x) ? stringify(x, 0) : x === null ? 'null' : String(x); return /[",\r\n]|^\s|\s$/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+    const kinds = { changed: 'changed', first: `only in ${nameA}`, second: `only in ${nameB}` };
+    return [['place', 'what', nameA, nameB, 'difference', 'percent'].map(q).join(',')].concat(items.map(e => { const c = e.kind === 'changed' && change(e.x, e.y); return [placeText(e.where), kinds[e.kind], e.x, e.y, c ? c.by : undefined, c && c.part !== null ? +(c.part * 100).toPrecision(6) : undefined].map(q).join(','); })).join('\r\n') + '\r\n';
+  }
+
   function compare(a, b, c) {                                    // blanks last, whatever the direction
     if (c.type === 'number' || c.type === 'date' || c.type === 'year') {
       if (typeof a === 'bigint' && typeof b === 'bigint') return a < b ? -1 : a > b ? 1 : 0;
@@ -744,8 +911,8 @@
   const catOf = x => x === undefined || x === null || x === '' ? BLANK : isBox(x) ? brief(x, 40) : String(x);
 
   function topGroups(t, j, cap) {                                // most common first; the rest are folded together
-    const count = new Map();
-    for (const r of t.rows) { const k = catOf(r[j]); count.set(k, (count.get(k) || 0) + 1); }
+    const count = new Map();                                     // from all rows, so a filter does not change a group's colour
+    for (const r of (t.whole || t).rows) { const k = catOf(r[j]); count.set(k, (count.get(k) || 0) + 1); }
     const first = [...count.keys()];
     if (first.length <= cap) return { names: first, of: k => k };
     const keep = [...count].sort((a, b) => b[1] - a[1]).slice(0, cap - 1).map(e => e[0]);
@@ -798,7 +965,7 @@
       if (split && groups.names.includes('Other')) notes.push('The less common groups are drawn together as Other.');
       if (s.log) notes.push('Zero and negative values cannot be drawn on a log scale and are left out.');
       const what = series.length > 1 && !split ? 'Values' : nameOf(cols[s.ys[0]]);
-      return { type: 'line', series: series.filter(q => q.points.some(p => p.y !== null)), xType: xc.type, title: `${merged ? agg + ' ' + (series.length > 1 && !split ? 'values' : what) : what} over ${nameOf(xc)}`.replace('over (position)', 'in list order') + (split ? `, by ${nameOf(cols[s.split])}` : ''), zoned: !!xc.epoch || t.rows.some(r => typeof r[s.x] === 'string' && /\d:\d.*(Z|[+-]\d{2}:?\d{2})$/.test(r[s.x])), xLabel: axisName(xc), yLabel: split || s.ys.length === 1 ? axisName(cols[s.ys[0]]) : 'Value', repeats: merged, notes };
+      return { type: 'line', series: series.map((q, i) => ({ ...q, slot: i })).filter(q => q.points.some(p => p.y !== null)), xType: xc.type, grouped: split, title: `${merged ? agg + ' ' + (series.length > 1 && !split ? 'values' : what) : what} over ${nameOf(xc)}`.replace('over (position)', 'in list order') + (split ? `, by ${nameOf(cols[s.split])}` : ''), zoned: !!xc.epoch || t.rows.some(r => typeof r[s.x] === 'string' && /\d:\d.*(Z|[+-]\d{2}:?\d{2})$/.test(r[s.x])), xLabel: axisName(xc), yLabel: split || s.ys.length === 1 ? axisName(cols[s.ys[0]]) : 'Value', repeats: merged, notes };
     }
     if (s.type === 'scatter') {
       const yc = cols[s.ys[0]], groups = s.split >= 0 ? topGroups(t, s.split, 8) : null;
@@ -809,7 +976,7 @@
       if (skipped.n) notes.push(`${plural(skipped.n, 'row')} left out because a value is missing${s.log ? ' or cannot be drawn on a log scale' : ''}.`);
       if (groups && groups.names.includes('Other')) notes.push('The less common groups are drawn together as Other.');
       if (pts.some(p => p.e !== null)) notes.push(`Error bars show ${nameOf(cols[err])}.`);
-      return { type: 'scatter', points: pts, groups: groups ? groups.names : [], xType: xc.type, title: `${nameOf(yc)} against ${nameOf(xc)}`, xLabel: axisName(xc), yLabel: axisName(yc), notes };
+      return { type: 'scatter', points: pts, groups: groups ? groups.names : [], grouped: !!groups, xType: xc.type, title: `${nameOf(yc)} against ${nameOf(xc)}`, xLabel: axisName(xc), yLabel: axisName(yc), notes };
     }
     // histogram
     const vals = t.rows.map(r => num(r[s.x], xc)).filter(good).sort((a, b) => a - b);
@@ -988,6 +1155,6 @@
   }
 
   return { nameOf, parse, parseDelimited, looksDelimited, read, errorOf, isErr, fitKind, leastSquares, readX, JsonError, stringify, scalar, stats, leaves, brief, search, pathStr, get, isBox, isMap, isArr, sizeOf, typeOf, plural,
-    tableKind, toTable, tableAt, findTables, toCSV, compare, num, dateMs, suggestChart, chartData, AGGNAME, catOf, ticks, logTicks, timeTicks, fmt, fmtTick,
+    tableKind, toTable, tableAt, findTables, toCSV, compare, filterable, typedNumber, bounds, extent, filterRows, subset, diff, placeText, change, diffCSV, num, dateMs, suggestChart, chartData, AGGNAME, catOf, ticks, logTicks, timeTicks, fmt, fmtTick,
     findNetwork, suggest, POSITION };
 });
