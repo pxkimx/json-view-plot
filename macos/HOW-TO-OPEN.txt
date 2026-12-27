@@ -1,17 +1,17 @@
-JSON Viewer: how to open it
+JSON View & Plot: how to open it
 ===========================
 
-1. Drag "JSON Viewer.app" into your Applications folder (or anywhere you like).
+1. Drag "JSON View & Plot.app" into your Applications folder (or anywhere you like).
 
 2. Double-click it. The app is free and not registered with Apple, so the first time macOS may say it
    cannot be opened. Click Done, open System Settings > Privacy & Security, scroll down and click
    "Open Anyway". (On macOS 14 or older: Control-click the app and choose Open.)
    Or, in Terminal: type  xattr -cr  and a space, drag the app into the window, press Return.
 
-3. JSON Viewer opens in your web browser at http://localhost:8808. That tab is the app's window.
-   Closing the tab quits JSON Viewer completely.
+3. JSON View & Plot opens in your web browser at http://localhost:8808. That tab is the app's window.
+   Closing the tab quits JSON View & Plot completely.
 
 It needs macOS 12 or newer and Python 3.9 or newer, with no other packages. Nothing is uploaded.
 
 If it will not start, the log is at ~/Library/Logs/JSONViewer.log
-Source and licence (MIT): https://github.com/pxkimx/json-viewer
+Source and licence (MIT): https://github.com/pxkimx/json-view-plot

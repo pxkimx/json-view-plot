@@ -1,4 +1,4 @@
-/* JSON Viewer: everything that is not drawing. No DOM here, so tests/ can run it in Node.
+/* JSON View & Plot: everything that is not drawing. No DOM here, so tests/ can run it in Node.
    Objects are parsed to Map, not {}: a plain object would move number-like names ("10", "2") to the
    front, and the viewer must show the file in its own order. Whole numbers too long for a JavaScript
    number become BigInt, so long ids keep every digit. */

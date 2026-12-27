@@ -1,5 +1,5 @@
 #!/bin/bash
-# JSON Viewer launcher (used by "JSON Viewer.app" and for terminal use).
+# JSON View & Plot launcher (used by "JSON View & Plot.app" and for terminal use).
 #   MODE=gui       notifications and an alert dialog on failure (used by the .app)
 #   MODE=terminal  prints everything (default)
 set -u
@@ -14,18 +14,18 @@ mkdir -p "$HOME_DIR" "$(dirname "$LOG")"
 export PATH="/opt/homebrew/bin:/usr/local/bin:/Library/Frameworks/Python.framework/Versions/Current/bin:$PATH"
 
 log() { echo "[$(date '+%H:%M:%S')] $*" >>"$LOG"; [ "$MODE" = terminal ] && echo "$*"; }
-note() { log "$*"; [ "$MODE" = gui ] && osascript -e "display notification \"$1\" with title \"JSON Viewer\"" >/dev/null 2>&1; }
+note() { log "$*"; [ "$MODE" = gui ] && osascript -e "display notification \"$1\" with title \"JSON View & Plot\"" >/dev/null 2>&1; }
 fail() {
   log "!! $1"
   if [ "$MODE" = gui ]; then
-    osascript -e "display dialog \"$1\n\nLog: $LOG\" with title \"JSON Viewer\" buttons {\"OK\"} default button \"OK\" with icon stop" >/dev/null 2>&1
+    osascript -e "display dialog \"$1\n\nLog: $LOG\" with title \"JSON View & Plot\" buttons {\"OK\"} default button \"OK\" with icon stop" >/dev/null 2>&1
   else
     echo "$1"
   fi
   exit 1
 }
 
-log "=== JSON Viewer $VERSION starting ($MODE) from $APP_DIR"
+log "=== JSON View & Plot $VERSION starting ($MODE) from $APP_DIR"
 
 # Already running? Reuse it.
 RUNNING="$(curl -s -m 2 "http://localhost:$PORT/api/health" 2>/dev/null | sed -n 's/.*"version": *"\([^"]*\)".*/\1/p')"

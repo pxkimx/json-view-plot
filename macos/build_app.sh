@@ -1,9 +1,9 @@
 #!/bin/bash
-# Builds "JSON Viewer.app": the code is copied INTO the bundle (macOS blocks apps from reading
+# Builds "JSON View & Plot.app": the code is copied INTO the bundle (macOS blocks apps from reading
 # scripts in ~/Documents without a privacy grant). Rebuild after changing anything.
 #   macos/build_app.sh [destination-folder]      (default: this tool's folder)
 set -eu
-HERE="$(cd "$(dirname "$0")/.." && pwd)"; DEST="${1:-$HERE}"; APP="$DEST/JSON Viewer.app"
+HERE="$(cd "$(dirname "$0")/.." && pwd)"; DEST="${1:-$HERE}"; APP="$DEST/JSON View & Plot.app"
 VERSION="$(sed -n 's/^__version__ = "\(.*\)"/\1/p' "$HERE/jsonviewer/__init__.py")"
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/app"
 cp "$HERE/launch.sh" "$HERE/LICENSE" "$APP/Contents/Resources/app/"
@@ -18,8 +18,8 @@ cat > "$APP/Contents/Info.plist" <<PL
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>CFBundleName</key><string>JSON Viewer</string>
-  <key>CFBundleDisplayName</key><string>JSON Viewer</string>
+  <key>CFBundleName</key><string>JSON View &amp; Plot</string>
+  <key>CFBundleDisplayName</key><string>JSON View &amp; Plot</string>
   <key>CFBundleIdentifier</key><string>io.github.pxkimx.json-viewer</string>
   <key>CFBundleVersion</key><string>$VERSION</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>

@@ -1,4 +1,4 @@
-"""Local web server for JSON Viewer. Standard library only; nothing leaves the computer."""
+"""Local web server for JSON View & Plot. Standard library only; nothing leaves the computer."""
 from __future__ import annotations
 
 import json
@@ -109,7 +109,7 @@ def serve(port: int = DEFAULT_PORT, open_browser: bool = True, keep_alive: bool 
     if not keep_alive:          # development previews stay up without a window
         LIFE.watch()
     url = f"http://localhost:{port}"
-    print(f"JSON Viewer {__version__} at {url}", flush=True)
+    print(f"JSON View & Plot {__version__} at {url}", flush=True)
     if open_browser:
         import webbrowser
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
@@ -121,7 +121,7 @@ def serve(port: int = DEFAULT_PORT, open_browser: bool = True, keep_alive: bool 
 
 def main() -> None:
     import argparse
-    ap = argparse.ArgumentParser(prog="json-viewer", description="JSON Viewer local app")
+    ap = argparse.ArgumentParser(prog="json-viewer", description="JSON View & Plot local app")
     ap.add_argument("--port", type=int, default=int(os.environ.get("JV_PORT", DEFAULT_PORT)))
     ap.add_argument("--no-browser", action="store_true")
     ap.add_argument("--keep-alive", action="store_true", help="do not quit when the window closes (development)")

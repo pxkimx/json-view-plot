@@ -56,7 +56,7 @@
     S = { text, name, error, ...(doc || { root: null, notes: [], stats: { values: 0 }, sug: { view: 'tree', why: '' }, tables: [], delimited: !!(keep && old && old.delimited) }), size: new Blob([text]).size, sel: null, unseen: !doc && (!keep || !old || old.unseen) };
     if (!panes.length) { layout = active = addPane('tree'); arrange(); }
     if (doc) { for (const P of panes) fresh(P, keep); if (!keep || old.unseen) { const twin = panes.find((P, i) => i && P.view === S.sug.view); if (twin) twin.view = panes[0].view; panes[0].view = S.sug.view; activate(panes[0]); } }
-    $('landing').hidden = true; $('work').hidden = false; $('tabs').hidden = false; $('toggle-src').hidden = false; $('open-file').hidden = false; document.body.classList.add('open'); document.title = `${name} · JSON Viewer`;
+    $('landing').hidden = true; $('work').hidden = false; $('tabs').hidden = false; $('toggle-src').hidden = false; $('open-file').hidden = false; document.body.classList.add('open'); document.title = `${name} · JSON View & Plot`;
     if (!keep) { const big = text.length > EDIT_LIMIT; $('code').value = big ? '' : text; $('code').disabled = big; $('code').placeholder = big ? 'This file is too large to edit here. All the views still work.' : ''; $('code').scrollTop = 0; if (error) { autoSource = autoSource || $('source').hidden; showSource(true); } else if (autoSource) { autoSource = false; showSource(false); } }
     gutter(); render();
   }
@@ -76,7 +76,7 @@
       openText(new TextDecoder(enc).decode(b), f.name); if (extra) toast(`Opened ${f.name}. Drop one file at a time to see the others.`);
     } catch (e) { console.error(e); toast(`${f.name} could not be opened: ${e.message}`); }
   }
-  function goHome() { S = null; for (const P of panes) { P.live = null; P.body.replaceChildren(); } $('landing').hidden = false; $('work').hidden = true; $('tabs').hidden = true; $('toggle-src').hidden = true; $('open-file').hidden = true; $('paste').value = ''; $('view-paste').disabled = true; document.body.classList.remove('open'); document.title = 'JSON Viewer'; showSource(false); C.tip.hide(); }
+  function goHome() { S = null; for (const P of panes) { P.live = null; P.body.replaceChildren(); } $('landing').hidden = false; $('work').hidden = true; $('tabs').hidden = true; $('toggle-src').hidden = true; $('open-file').hidden = true; $('paste').value = ''; $('view-paste').disabled = true; document.body.classList.remove('open'); document.title = 'JSON View & Plot'; showSource(false); C.tip.hide(); }
 
   /* ---------- source pane ---------- */
   function showSource(on) { $('source').hidden = !on; $('src-size').hidden = !on; $('toggle-src').setAttribute('aria-pressed', String(on)); if (S) gutter(); }

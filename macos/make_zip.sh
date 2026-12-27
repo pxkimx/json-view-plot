@@ -9,13 +9,13 @@ set -eu
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 DEST="${1:-$HOME/Documents/GitHub/paul-h-kim-site/public/downloads}"
 VERSION="$(sed -n 's/^__version__ = "\(.*\)"/\1/p' "$HERE/jsonviewer/__init__.py")"
-APP="$HERE/JSON Viewer.app"
+APP="$HERE/JSON View & Plot.app"
 [ -d "$APP" ] || { echo "Build the app first: macos/build_app.sh"; exit 1; }
 BUNDLED="$(/usr/bin/defaults read "$APP/Contents/Info.plist" CFBundleShortVersionString)"
 [ "$BUNDLED" = "$VERSION" ] || { echo "The app says $BUNDLED but the code says $VERSION — rebuild it first."; exit 1; }
 
-ZIP="$DEST/JSONViewer-$VERSION-mac.zip"
-STAGE="$(mktemp -d)/JSON Viewer"
+ZIP="$DEST/JSONViewPlot-$VERSION-mac.zip"
+STAGE="$(mktemp -d)/JSON View & Plot"
 mkdir -p "$STAGE"
 cp -R "$APP" "$STAGE/"
 cp "$HERE/macos/HOW-TO-OPEN.txt" "$STAGE/How to open.txt"

@@ -1,11 +1,12 @@
-# JSON Viewer
+# JSON View & Plot
 
 Drop a JSON or CSV file, or paste JSON or spreadsheet cells, and it opens in the view that fits the data: a tree, a
-table, a chart, a diagram or clean text. Up to six panes show different views of the same file side by side. Everything happens on your computer; nothing is uploaded.
+table, a chart, a diagram or clean text. Up to six panes show different views of the same file side by side. Everything
+happens on your computer; nothing is uploaded. (It was called JSON Viewer until version 0.2.0.)
 
 **Use it now, or download the Mac app: https://paul-h-kim.com/software/json-viewer**
 
-![JSON Viewer with a calibration chart, a table and a tree of the same file in three panes](docs/screenshot.jpg)
+![JSON View & Plot with a calibration chart, a table and a tree of the same file in three panes](docs/screenshot.jpg)
 
 The data in the picture and in the built-in examples is made up.
 
@@ -75,9 +76,9 @@ Files up to 400 MB are accepted; the largest tested is 23 MB.
 No packages to install. Any of these:
 
 ```bash
-python3 build.py                  # packs everything into dist/json-viewer.html, which opens with a double-click
+python3 build.py                  # packs everything into dist/json-view-plot.html, which opens with a double-click
 python3 -m jsonviewer.server      # http://localhost:8808, needs Python 3.9 or newer
-macos/build_app.sh                # builds JSON Viewer.app, which quits when you close its window (drawing the icon needs Pillow)
+macos/build_app.sh                # builds JSON View & Plot.app, which quits when you close its window (drawing the icon needs Pillow)
 ```
 
 ## Tests

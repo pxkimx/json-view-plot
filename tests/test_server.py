@@ -46,7 +46,7 @@ class ServerTest(unittest.TestCase):
     def test_health_and_page(self):
         from jsonviewer import __version__
         self.assertEqual(json.loads(self.get("/api/health")[1])["version"], __version__)
-        self.assertIn(b"JSON Viewer", self.get("/")[1])
+        self.assertIn(b"JSON View &amp; Plot", self.get("/")[1])
         self.assertIn(b"app-window.js", self.get("/")[1])
         for f in ("core.js", "app.js", "charts.js", "diagram.js", "theme.js", "style.css", "icon.svg", "app-window.js"):
             self.assertEqual(self.get("/" + f)[0], 200)

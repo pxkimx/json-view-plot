@@ -1,4 +1,4 @@
-"""Draw the JSON Viewer icon (curly braces around a small data tree) -> AppIcon.icns.
+"""Draw the JSON View & Plot icon (curly braces around a small data tree) -> AppIcon.icns.
    python make_icon.py OUT.icns   |   python make_icon.py --png OUT.png [size]   (needs Pillow)"""
 import os, subprocess, sys, tempfile
 from PIL import Image, ImageDraw
