@@ -222,6 +222,85 @@
     return { value: v, format, notes };
   }
 
+  /* ---------------------------------------------------------------- CSV, and cells copied from a spreadsheet */
+
+  const PLAIN = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/, ZEROS = /^[+-]?0\d/, BLANKS = /^(?:|na|n\/a|nan|null|none|#n\/a|-)$/i;
+
+  function cells(text, sep) {                                    // quotes may hold separators, line breaks and doubled quotes
+    const rows = []; let row = [], i = 0; const n = text.length; if (text.charCodeAt(0) === 0xFEFF) i = 1;
+    for (;;) {
+      let cell = '';
+      if (text[i] === '"') {
+        const at = i++; let from = i;
+        for (;;) { const q = text.indexOf('"', i); if (q < 0) throw new JsonError('This quoted cell is not closed. A " is missing.', at, text); if (text[q + 1] === '"') { cell += text.slice(from, q + 1); i = from = q + 2; } else { cell += text.slice(from, q); i = q + 1; break; } }
+      }
+      const from = i; while (i < n && text[i] !== sep && text[i] !== '\n' && text[i] !== '\r') i++;
+      row.push((cell + text.slice(from, i)).trim());
+      if (text[i] === sep) { i++; continue; }
+      rows.push(row); row = [];
+      if (text[i] === '\r' && text[i + 1] === '\n') i++;
+      if (++i >= n) return rows;
+    }
+  }
+  const usual = rows => { const c = new Map(); for (const r of rows) if (r.length > 1) c.set(r.length, (c.get(r.length) || 0) + 1); return [...c].sort((a, b) => b[1] - a[1] || b[0] - a[0])[0] || [1, 0]; };
+
+  // The separator that cuts most lines into the same number of cells.
+  function separator(text) {
+    const head = text.slice(0, 60000), cut = head.length < text.length ? head.slice(0, head.lastIndexOf('\n') + 1) || head : head; let best = null;
+    for (const sep of ['\t', ';', ',', '|']) { let rows; try { rows = cells(cut, sep).filter(r => r.some(Boolean)); } catch (e) { continue; } const [w, k] = usual(rows), score = k / (rows.length || 1); if (w > 1 && (!best || score > best.score + 0.05)) best = { sep, score, rows: k }; }
+    return best;
+  }
+  // Pasted text counts as a table only when nearly every line fits, so broken JSON still gets its own message.
+  function looksDelimited(text) {
+    if (/^\s*[[{]/.test(text) || /^\s*(?:"[^"\n]*"|'[^'\n]*'|[\w$]+)\s*:\s/m.test(text.slice(0, 5000)) && !text.includes('\t')) return false;
+    const b = separator(text); return !!b && b.rows >= 2 && b.score >= 0.9;
+  }
+
+  function parseDelimited(text, forced) {
+    const sep = forced || (separator(text) || { sep: ',' }).sep, notes = [], name = { '\t': 'tabs', ';': 'semicolons', ',': 'commas', '|': 'bars' }[sep];
+    let rows = cells(text, sep).filter(r => r.some(Boolean));
+    if (!rows.length) throw new JsonError('There is nothing here to read yet.', 0, text);
+    const width = usual(rows)[0], full = r => r.filter(Boolean).length; let skip = 0;
+    while (skip < rows.length - 2 && skip < 60 && width > 1 && full(rows[skip]) < Math.max(2, width / 2)) skip++;
+    if (skip) { notes.push(`${plural(skip, 'line')} above the table ${skip === 1 ? 'was' : 'were'} left out, starting with “${rows[0].filter(Boolean).join(' ').slice(0, 60)}”.`); rows = rows.slice(skip); }
+    const isNum = x => PLAIN.test(x) || /^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(x) || (sep !== ',' && /^[+-]?\d+,\d+$/.test(x));
+    const first = rows[0], under = rows.slice(1), W = rows.reduce((m, r) => Math.max(m, r.length), 0);
+    const numbers = first.filter(isNum), below = j => under.some(r => isNum(r[j] || ''));
+    const headed = under.length > 0 && (!numbers.length || first.some((x, j) => x && !isNum(x) && below(j)) || (numbers.length < first.filter(Boolean).length && numbers.every(x => /^(?:19|20)\d\d$/.test(x))));
+    if (!headed) notes.push('No column names were found, so the columns are numbered.');
+    const body = headed ? under : rows, names = [], used = new Set(), keep = [];
+    for (let j = 0; j < W; j++) {
+      const given = headed ? first[j] || '' : ''; if (!given && !body.some(r => r[j])) continue;
+      const base = given || `Column ${j + 1}`; let label = base, k = 2; while (used.has(label)) label = `${base} (${k++})`;
+      used.add(label); names.push(label); keep.push(j);
+    }
+    const out = body.map(() => new Map()), blanks = new Set(); let thousands = '', decimals = '';
+    keep.forEach((j, c) => {
+      const col = body.map(r => r[j] ?? ''), real = col.filter(x => !BLANKS.test(x)); let conv = x => x || null;
+      const commas = real.filter(x => x.includes(',')), grouped = commas.length > 0 && commas.every(x => /^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(x));
+      const euro = sep !== ',' && commas.length > 0 && commas.every(x => /^[+-]?\d+,\d+(?:[eE][+-]?\d+)?$/.test(x)) && !real.some(x => x.includes('.')) && (sep === ';' || !grouped);
+      const clean = euro ? x => x.replace(',', '.') : grouped ? x => x.replace(/,/g, '') : x => x;
+      if (real.length && real.every(x => PLAIN.test(clean(x)) && !ZEROS.test(clean(x)))) {
+        if (euro) decimals = decimals || commas[0]; else if (grouped) thousands = thousands || commas[0];
+        conv = x => { if (BLANKS.test(x)) { if (x) blanks.add(x); return null; } const t = clean(x), v = +t; return /^[+-]?\d+$/.test(t) && !Number.isSafeInteger(v) ? BigInt(t) : v; };
+      } else if (real.length && real.every(x => /^(?:true|false)$/i.test(x))) conv = x => BLANKS.test(x) ? null : /^true$/i.test(x);
+      col.forEach((x, i) => out[i].set(names[c], conv(x)));
+    });
+    if (thousands) notes.push(`Commas inside numbers are read as thousands: “${thousands}” is ${thousands.replace(/,/g, '')}.`);
+    if (decimals) notes.push(`Commas inside numbers are read as decimal points: “${decimals}” is ${decimals.replace(',', '.')}.`);
+    if (blanks.size) notes.push(`${[...blanks].map(x => `“${x}”`).join(', ')} among numbers ${blanks.size === 1 ? 'is' : 'are'} read as empty.`);
+    const odd = body.filter(r => r.length > width && r.slice(width).some(Boolean)).length;
+    if (odd) notes.push(`${plural(odd, 'row has', 'rows have')} more cells than the others. Check that no cell holds a stray separator.`);
+    return { value: out, format: sep === '\t' ? 'Tab-separated table' : sep === ',' ? 'CSV' : `CSV with ${name}`, notes, delimited: true };
+  }
+
+  // JSON first; a table when the file name says so, or when the text is no JSON but lines up as one.
+  function read(text, name = '', was = false) {
+    if (/\.csv$/i.test(name) || was) return parseDelimited(text);
+    if (/\.(?:tsv|tab)$/i.test(name)) return parseDelimited(text, '\t');
+    try { return parse(text); } catch (e) { if (!(e instanceof JsonError) || !looksDelimited(text)) throw e; return parseDelimited(text); }
+  }
+
   /* ---------------------------------------------------------------- writing */
 
   function scalar(v) {
@@ -383,7 +462,51 @@
       if (kind === 'columns') return path.concat(cp[0], rowKeys[r]);
       return path.concat(rowKeys[r], cp || []);
     };
+    t.rowPath = r => kind === 'columns' ? path : path.concat(rowKeys[r]);
     cols.forEach((c, j) => describe(c, rows, j));
+    return t;
+  }
+
+  // Several data sets with the same columns, kept apart in the file, as one table with a column that names them.
+  function seriesAt(root, path) {
+    const v = get(root, path), usable = x => { const k = tableKind(x); return k === 'records' || k === 'rows' || k === 'columns'; };
+    const flat = x => isArr(x) && x.length >= 2 && x.every(y => !isBox(y));
+    let label = '(series)', parts = [], shared = false;
+    if (isArr(v)) {
+      if (!v.length || v.length > 200 || !v.every(isMap)) return null;
+      const good = k => { const a = v.map(m => m.get(k)); return a.every(x => typeof x === 'string' || typeof x === 'number') && new Set(a.map(String)).size === v.length; };
+      const rank = k => (/^(name|label|title|series|sample|strain|group|condition|id)$/i.test(k) ? 0 : 2) + (typeof v[0].get(k) === 'string' ? 0 : 1);
+      const key = [...v[0].keys()].filter(good).sort((a, b) => rank(a) - rank(b))[0]; if (key !== undefined) label = key;
+      const name = i => key === undefined ? `Series ${i + 1}` : String(v[i].get(key));
+      let sub = v.every(m => tableKind(m) === 'columns') ? [] : null;
+      if (!sub) for (const [k, x] of v[0]) if (usable(x) && v.every(m => usable(m.get(k)))) { sub = [k]; break; }
+      if (sub && v.length > 1) parts = v.map((m, i) => ({ name: name(i), rec: m, t: toTable(get(m, sub), path.concat(i, sub)) }));
+      else {                                                      // one list of x values beside the sets, as Chart.js files have
+        const up = path.length ? get(root, path.slice(0, -1)) : null, xk = isMap(up) && [...up.keys()].find(k => /^(x|labels|times?|x_?values|x_?data)$/i.test(k) && flat(up.get(k)));
+        if (!xk) return null;
+        const xs = up.get(xk), yk = [...v[0].keys()].find(k => v.every(m => flat(m.get(k)) && m.get(k).length === xs.length)); if (yk === undefined) return null;
+        shared = true; parts = v.map((m, i) => { const t = { cols: [{ label: xk }, { label: yk }], rows: xs.map((x, r) => [x, m.get(yk)[r]]), cellPath: (r, c) => c ? path.concat(i, yk, r) : path.slice(0, -1).concat(xk, r), rowPath: r => path.concat(i, yk, r) }; t.cols.forEach((c, j) => describe(c, t.rows, j)); return { name: name(i), rec: m, t }; });
+      }
+    } else if (isMap(v) && v.size <= 200) {
+      const sets = new Map();
+      for (const [k, x] of v) { if (!usable(x)) continue; const t = toTable(x, path.concat(k)), sig = t.cols.map(c => c.label).sort().join('\n'); if (!sets.has(sig)) sets.set(sig, []); sets.get(sig).push({ name: k, rec: isMap(x) ? x : new Map(), t }); }
+      parts = [...sets.values()].sort((a, b) => b.length - a.length)[0] || []; if (parts.length < 2) return null;
+    }
+    if (!parts.length) return null;
+    const axis = t => t.cols.filter(c => c.type === 'number' || c.type === 'date' || c.type === 'year').map(c => c.label);
+    if (parts.map(p => axis(p.t)).reduce((a, b) => a.filter(x => b.includes(x))).length < 2) return null;
+    if (parts.some(p => p.t.cols.some(c => c.label === label))) label = '(series)';
+    const cols = [{ label, path: null }], at = new Map(), rows = [], from = [];
+    for (const p of parts) {
+      const map = p.t.cols.map(c => { if (!at.has(c.label)) { at.set(c.label, cols.length); cols.push({ label: c.label, path: [] }); } return at.get(c.label); });
+      p.back = new Map(map.map((c, j) => [c, j]));
+      p.t.rows.forEach((r, i) => { const out = [p.name]; map.forEach((c, j) => { out[c] = r[j]; }); rows.push(out); from.push([p, i]); });
+    }
+    const t = { kind: 'series', path, cols, rows, rowKeys: [], dropped: 0, note: `${plural(parts.length, 'data set')} from this file, one under the other.`, split: 0, sets: parts.length, xy: shared ? [1, 2] : null };
+    t.cellPath = (r, c) => { const [p, i] = from[r]; return p.back.has(c) ? p.t.cellPath(i, p.back.get(c)) : p.t.rowPath(i); };
+    t.rowPath = r => from[r][0].t.rowPath(from[r][1]);
+    cols.forEach((c, j) => describe(c, rows, j)); cols[0].type = 'text'; cols[0].id = false;
+    t.fits = new Map(parts.map(p => [p.name, fitOf(p.rec)]).filter(e => e[1]));
     return t;
   }
 
@@ -442,7 +565,8 @@
     const found = [];
     (function go(v, path) {
       if (found.length >= 60 || !isBox(v)) return;
-      const kind = tableKind(v);
+      const kind = tableKind(v), sets = tableAt(root, path, true), plan = sets && suggestChart(sets);
+      if (plan && plan.strong) found.push({ path, all: true, kind: 'series', rows: sets.rows.length, leaves: isArr(v) ? leaves(v) : sets.rows.reduce((n, r) => n + r.length - 1, 0) });
       if (kind) {
         const rows = kind === 'columns' ? [...v.values()].reduce((m, x) => Math.max(m, isArr(x) ? x.length : 0), 0) : sizeOf(v);
         const n = leaves(v);
@@ -455,7 +579,7 @@
       let k = 0;
       for (const [key, x] of v.entries()) { if (k++ > 200) break; go(x, path.concat(key)); }
     })(root, []);
-    return found.sort((a, b) => b.leaves - a.leaves || a.path.length - b.path.length);
+    return found.sort((a, b) => b.leaves - a.leaves || !!b.all - !!a.all || a.path.length - b.path.length);
   }
 
   function toCSV(t, order) {
@@ -510,10 +634,10 @@
   }
 
   // A table, with the names its surroundings give to its columns.
-  function tableAt(root, path) {
-    const t = toTable(get(root, path), path); if (!t) return t;
+  function tableAt(root, path, all = false) {
+    const t = all ? seriesAt(root, path) : toTable(get(root, path), path); if (!t) return t;
     const cols = t.cols, around = [];
-    for (let k = t.kind === 'columns' ? path.length : path.length - 1; k >= 0; k--) { const m = get(root, path.slice(0, k)); if (isMap(m)) { around.push([m, k]); const l = field(m, ['layout']); if (isMap(l)) around.push([l, k]); } }
+    for (let k = t.kind === 'columns' || t.kind === 'series' ? path.length : path.length - 1; k >= 0; k--) { const m = get(root, path.slice(0, k)); if (isMap(m)) { around.push([m, k]); const l = field(m, ['layout']); if (isMap(l)) around.push([l, k]); } }
     let ax = null, ay = null, fit = null, at = -1, from = -1;
     for (const [i, [m, k]] of around.entries()) { ax = axisOf(m, 'x'); ay = axisOf(m, 'y'); fit = fitOf(m); if (ax || ay || fit) { at = k; from = i; break; } }
     if (at < 0) return t;
@@ -521,7 +645,7 @@
     const named = (a, axis) => { let j = cols.findIndex(c => c.label.toLowerCase() === a); if (j < 0 && axis) j = cols.findIndex(c => same(c.label) === same(axis.name) || same(c.label) === same(axis.shown)); return j; };
     let x = named('x', ax), y = named('y', ay);
     // Without a matching name, a label is only used when a single column is left that it can belong to.
-    const free = not => cols.map((c, j) => j).filter(j => j !== not && !cols[j].id && ['number', 'date', 'year'].includes(cols[j].type));
+    const free = not => cols.map((c, j) => j).filter(j => j !== not && !cols[j].id && !ERRNAME.test(words(cols[j].label)) && ['number', 'date', 'year'].includes(cols[j].type));
     if (x < 0 && y < 0) { const f = free(-1); if (f.length === 2) [x, y] = f; }
     else if (x < 0) { const f = free(y); if (f.length === 1) x = f[0]; }
     else if (y < 0) { const f = free(x); if (f.length === 1) y = f[0]; }
@@ -530,7 +654,7 @@
     if (y >= 0 && ay) Object.assign(cols[y], ay);
     if (x < 0 || y < 0 || cols[y].type !== 'number') return t;
     let title = ''; for (const [m] of around.slice(from)) if ((title = textOf(field(m, ['title', 'charttitle', 'plottitle'])))) break;
-    const spot = cols.findIndex(c => /^(label|text)[ _-]?position$/i.test(words(c.label))), label = cols.findIndex(c => /^(label|name|text)$/i.test(c.label) && c.type === 'text');
+    const spot = cols.findIndex(c => /^(label|text)[ _-]?position$/i.test(words(c.label))), label = cols.findIndex((c, j) => j !== t.split && /^(label|name|text)$/i.test(c.label) && c.type === 'text');
     t.spec = { x, y, title, fit: cols[x].type === 'number' ? fit : null, spot, label, at };
     return t;
   }
@@ -539,20 +663,54 @@
 
   const nameOf = c => c.name || c.label, axisName = c => c.shown || c.label;
 
+  // A column of errors belongs to the one it is named after, or to the only other measurement.
+  const ERRNAME = /(^|[^a-z])(sd|se|sem|std|stdev|stddev|err|errors?|uncertainty)([^a-z]|$)/i;
+  const isErr = c => c.type === 'number' && ERRNAME.test(words(c.label)) && c.min >= 0;
+  function errorOf(t, y) {
+    const bare = c => words(c.label).toLowerCase().replace(/standard (deviation|error)/g, 'sd').split(/[^\p{L}\p{N}]+/u).filter(w => w && !/^(mean|avg|average|sd|se|sem|std|stdev|stddev|err|errors?|uncertainty|array)$/.test(w)).join(' ');
+    const errs = t.cols.map((c, j) => j).filter(j => j !== y && isErr(t.cols[j])), own = errs.find(j => bare(t.cols[j]) && bare(t.cols[j]) === bare(t.cols[y])); if (own !== undefined) return own;
+    const s = t.spec, others = t.cols.filter((c, j) => c.measure && !isErr(c) && !c.ordered && j !== y && !(s && j === s.x) && c.label.toLowerCase() !== 'x');
+    const loose = errs.filter(j => ['', 'y'].includes(bare(t.cols[j]))); return loose.length && !others.length ? loose[0] : -1;
+  }
+  const ERRTEXT = { sd: 'Error bars are the standard deviation of the repeats (n − 1).', sem: 'Error bars are the standard error of the mean of the repeats.' };
+  const spread = (a, kind) => { if (a.length < 2) return null; const m = a.reduce((s, x) => s + x, 0) / a.length, sd = Math.sqrt(a.reduce((s, x) => s + (x - m) ** 2, 0) / (a.length - 1)); return kind === 'sem' ? sd / Math.sqrt(a.length) : sd; };
+
+  // Least squares on the rows themselves. kind: line, zero (through the origin) or inv (weights 1/x, as is usual in LC-MS).
+  function leastSquares(points, kind = 'line') {
+    const p = kind === 'inv' ? points.filter(q => q.x > 0) : points, w = q => kind === 'inv' ? 1 / q.x : 1; let W = 0, mx = 0, my = 0;
+    for (const q of p) { W += w(q); mx += w(q) * q.x; my += w(q) * q.y; } mx /= W; my /= W;
+    let xx = 0, xy = 0, tot = 0; const ox = kind === 'zero' ? 0 : mx, oy = kind === 'zero' ? 0 : my;
+    for (const q of p) { xx += w(q) * (q.x - ox) ** 2; xy += w(q) * (q.x - ox) * (q.y - oy); tot += w(q) * (q.y - my) ** 2; }
+    if (new Set(p.map(q => q.x)).size < 2 || !(xx > 0)) return null;
+    const slope = xy / xx, intercept = oy - slope * ox; let res = 0; for (const q of p) res += w(q) * (q.y - slope * q.x - intercept) ** 2;
+    const r2 = tot > 0 && p.length > 2 ? 1 - res / tot : NaN, n6 = v => String(+v.toPrecision(6));
+    const r = Number.isNaN(r2) ? '' : `, R² = ${r2 < 1 && r2 > 0.99999 ? '0.99999+' : +r2.toFixed(5)}`;
+    return { slope, intercept, r2, n: p.length, skipped: points.length - p.length, text: `y = ${n6(slope)} x${kind === 'zero' ? '' : ` ${intercept < 0 ? '−' : '+'} ${n6(Math.abs(intercept))}`}${r}`, below: false, near: null };
+  }
+
   const labelScore = c => (/(^|[^a-z])(name|label|title|gene|sample|category|group|country|city|product)([^a-z]|$)/i.test(words(c.label)) || c.label === NAME ? 2 : 0) - (c.avgLen > 40 ? 5 : 0);
+
+  // Whether x only goes up, within each data set.
+  const climbs = (t, x) => { const last = new Map(); return t.rows.every(r => { const k = t.split === undefined ? '' : r[t.split], v = num(r[x], t.cols[x]), was = last.get(k); last.set(k, v); return was === undefined || v > was; }); };
 
   function suggestChart(t) {
     const cols = t.cols, n = t.rows.length, ix = f => cols.map((c, j) => j).filter(j => f(cols[j]));
-    const measures = ix(c => c.measure);
+    const measures = ix(c => c.measure && !isErr(c)).concat(ix(c => c.measure && isErr(c)));
     const cats = ix(c => (c.type === 'text' || c.type === 'yes/no') && !c.id && c.distinct >= 1 && c.avgLen <= 60);
     const base = { x: -1, ys: [], split: -1, agg: 'mean', log: false, sort: 'value' };
     const order = ix(c => c.ordered && c.distinct >= 3).sort((a, b) => (cols[a].type === 'number') - (cols[b].type === 'number'))[0];
-    const ys = measures.filter(j => j !== order);
+    const ys = measures.filter(j => j !== order && (!isErr(cols[j]) || measures.every(k => k === order || isErr(cols[k]))));
     // Ids or a different text in every row mean a list of things to look up, which reads better as a table.
     if (t.spec) {
       const { x, y, fit, spot } = t.spec, axis = cols[x].type !== 'text' && cols[x].type !== 'yes/no' && cols[x].type !== 'mixed';
-      const rising = axis && t.rows.every((r, i) => !i || num(r[x], cols[x]) > num(t.rows[i - 1][x], cols[x]));
-      return { ...base, type: !axis ? 'bar' : fit || spot >= 0 || !rising ? 'scatter' : 'line', x, ys: [y], sort: 'file', strong: true };
+      const rising = axis && climbs(t, x);
+      return { ...base, type: !axis ? 'bar' : fit || spot >= 0 || !rising ? 'scatter' : 'line', x, ys: [y], split: t.split ?? -1, sort: 'file', strong: true };
+    }
+    if (t.split !== undefined) {
+      const at = a => cols.findIndex(c => c.label.toLowerCase() === a), axes = ix(c => ['number', 'date', 'year'].includes(c.type) && !isErr(c)), ordered = axes.find(j => cols[j].ordered);
+      const x = t.xy ? t.xy[0] : at('x') >= 0 ? at('x') : ordered ?? (axes.length === 2 && axes.every(j => /^Column \d+$/.test(cols[j].label)) ? axes[0] : -1), y = at('y') >= 0 ? at('y') : axes.find(j => j !== x && cols[j].measure) ?? -1;
+      if (x < 0 || y < 0 || x === y || !axes.includes(x) || cols[y].type !== 'number') return null;
+      return { ...base, type: climbs(t, x) ? 'line' : 'scatter', x, ys: [y], split: t.split, strong: true };
     }
     const catalogue = n > 3 && cols.some(c => c.id || (c.type === 'text' && c.distinct === n));
     if (order !== undefined && ys.length) {
@@ -597,22 +755,24 @@
 
   function chartNumbers(t, s) {
     const cols = t.cols, xc = cols[s.x], notes = [];
-    const skipped = { n: 0 };
+    const skipped = { n: 0 }, err = s.err === undefined ? errorOf(t, s.ys[0]) : s.err, ownErr = typeof err === 'number' && err >= 0;
+    const errAt = r => { const e = ownErr ? num(r[err], cols[err]) : NaN; return e >= 0 && Number.isFinite(e) ? e : null; };
     const good = v => { if (!Number.isFinite(v)) return false; return true; };
     if (s.type === 'bar') {
       const count = s.agg === 'count' || !s.ys.length, yc = cols[s.ys[0]];
-      const g = new Map();
+      const g = new Map(), errs = new Map();
       for (const r of t.rows) {
         const k = catOf(r[s.x]);
         if (!g.has(k)) g.set(k, []);
-        if (count) g.get(k).push(1); else { const v = num(r[s.ys[0]], yc); if (good(v)) g.get(k).push(v); else skipped.n++; }
+        if (count) g.get(k).push(1); else { const v = num(r[s.ys[0]], yc); if (good(v)) { g.get(k).push(v); errs.set(k, errAt(r)); } else skipped.n++; }
       }
-      let bars = [...g].filter(e => e[1].length).map(([label, a]) => ({ label, value: AGG[count ? 'count' : s.agg](a), n: a.length }));
+      let bars = [...g].filter(e => e[1].length).map(([label, a]) => ({ label, value: AGG[count ? 'count' : s.agg](a), n: a.length, e: count ? null : a.length === 1 && ownErr ? errs.get(label) : typeof err === 'string' && s.agg === 'mean' ? spread(a, err) : null }));
       const repeats = bars.some(b => b.n > 1);
       if (s.sort === 'value') bars.sort((a, b) => b.value - a.value);
       const total = bars.length, CAP = 40;
       if (total > CAP) { bars = bars.slice(0, CAP); notes.push(`Showing ${s.sort === 'value' ? 'the highest' : 'the first'} ${CAP} of ${total.toLocaleString('en-US')} bars.`); }
       if (skipped.n) notes.push(`${plural(skipped.n, 'row')} with no number left out.`);
+      if (bars.some(b => b.e !== null)) notes.push(ownErr ? `Error bars show ${nameOf(cols[err])}.` : ERRTEXT[err]);
       const title = count ? `Number of rows by ${nameOf(xc)}` : repeats ? `${AGGNAME[s.agg]} ${nameOf(yc)} by ${nameOf(xc)}` : `${nameOf(yc)} by ${nameOf(xc)}`;
       return { type: 'bar', bars, title, xLabel: count ? 'Number of rows' : axisName(yc), repeats: repeats && !count, notes };
     }
@@ -625,13 +785,14 @@
         if (!good(x)) { skipped.n++; continue; }
         for (const q of split ? [byName.get(groups.of(catOf(r[s.split])))] : series) {
           const y = num(r[q.y], cols[q.y]);
-          let p = q.map.get(x); if (!p) q.map.set(x, p = { x, raw: r[s.x], a: [] });
-          if (good(y) && !(s.log && y <= 0)) p.a.push(y);
+          let p = q.map.get(x); if (!p) q.map.set(x, p = { x, raw: r[s.x], a: [], e: null });
+          if (good(y) && !(s.log && y <= 0)) { p.a.push(y); p.e = split || s.ys.length === 1 ? errAt(r) : null; if (s.ys.length > 1 && s.err === undefined) { const o = errorOf(t, q.y); if (o >= 0) { const e = num(r[o], cols[o]); p.e = e >= 0 ? e : null; } } }
         }
       }
       let merged = false;
-      for (const q of series) { q.points = [...q.map.values()].sort((a, b) => a.x - b.x).map(p => { if (p.a.length > 1) merged = true; return { x: p.x, raw: p.raw, y: p.a.length ? AGG[s.agg === 'count' ? 'mean' : s.agg](p.a) : null, n: p.a.length }; }); delete q.map; }
+      for (const q of series) { q.points = [...q.map.values()].sort((a, b) => a.x - b.x).map(p => { if (p.a.length > 1) merged = true; return { x: p.x, raw: p.raw, y: p.a.length ? AGG[s.agg === 'count' ? 'mean' : s.agg](p.a) : null, n: p.a.length, e: p.a.length === 1 ? p.e : typeof err === 'string' && s.agg === 'mean' ? spread(p.a, err) : null }; }); delete q.map; }
       const agg = AGGNAME[s.agg === 'count' ? 'mean' : s.agg];
+      if (series.some(q => q.points.some(p => p.e !== null))) notes.push(typeof err === 'string' ? ERRTEXT[err] : ownErr ? `Error bars show ${nameOf(cols[err])}.` : 'Error bars show the error column of each measurement.');
       if (merged) notes.push(`${agg} of the rows that share the same ${nameOf(xc)}.`);
       if (skipped.n) notes.push(`${plural(skipped.n, 'row')} with no ${nameOf(xc)} left out.`);
       if (split && groups.names.includes('Other')) notes.push('The less common groups are drawn together as Other.');
@@ -640,13 +801,14 @@
       return { type: 'line', series: series.filter(q => q.points.some(p => p.y !== null)), xType: xc.type, title: `${merged ? agg + ' ' + (series.length > 1 && !split ? 'values' : what) : what} over ${nameOf(xc)}`.replace('over (position)', 'in list order') + (split ? `, by ${nameOf(cols[s.split])}` : ''), zoned: !!xc.epoch || t.rows.some(r => typeof r[s.x] === 'string' && /\d:\d.*(Z|[+-]\d{2}:?\d{2})$/.test(r[s.x])), xLabel: axisName(xc), yLabel: split || s.ys.length === 1 ? axisName(cols[s.ys[0]]) : 'Value', repeats: merged, notes };
     }
     if (s.type === 'scatter') {
-      const yc = cols[s.ys[0]], groups = s.split >= 0 ? topGroups(t, s.split, 3) : null;
+      const yc = cols[s.ys[0]], groups = s.split >= 0 ? topGroups(t, s.split, 8) : null;
       let pts = [];
-      t.rows.forEach((r, i) => { const x = num(r[s.x], xc), y = num(r[s.ys[0]], yc); if (good(x) && good(y) && !(s.log && y <= 0)) pts.push({ x, y, row: i, g: groups ? groups.of(catOf(r[s.split])) : '' }); else skipped.n++; });
+      t.rows.forEach((r, i) => { const x = num(r[s.x], xc), y = num(r[s.ys[0]], yc); if (good(x) && good(y) && !(s.log && y <= 0)) pts.push({ x, y, e: errAt(r), row: i, g: groups ? groups.of(catOf(r[s.split])) : '' }); else skipped.n++; });
       const total = pts.length, CAP = 3000;
       if (total > CAP) { const k = total / CAP; pts = Array.from({ length: CAP }, (_, i) => pts[Math.floor(i * k)]); notes.push(`Showing an even sample of ${CAP.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} points.`); }
       if (skipped.n) notes.push(`${plural(skipped.n, 'row')} left out because a value is missing${s.log ? ' or cannot be drawn on a log scale' : ''}.`);
       if (groups && groups.names.includes('Other')) notes.push('The less common groups are drawn together as Other.');
+      if (pts.some(p => p.e !== null)) notes.push(`Error bars show ${nameOf(cols[err])}.`);
       return { type: 'scatter', points: pts, groups: groups ? groups.names : [], xType: xc.type, title: `${nameOf(yc)} against ${nameOf(xc)}`, xLabel: axisName(xc), yLabel: axisName(yc), notes };
     }
     // histogram
@@ -668,16 +830,38 @@
   function chartData(t, s) {
     const d = chartNumbers(t, s), c = t.cols, q = t.spec;
     d.named = s.type === 'bar' && s.ys.length > 0 && !!(c[s.x].shown || c[s.ys[0]].shown); if (d.named) d.groupLabel = axisName(c[s.x]);
-    if (!q || s.type === 'hist' || s.x !== q.x || s.ys.length !== 1 || s.ys[0] !== q.y) return d;
-    if (q.title && !d.repeats) d.title = q.title;
-    if (s.type === 'bar') return d;
-    d.fit = q.fit;
-    if (s.type === 'scatter' && q.spot >= 0 && d.points.length <= 60) for (const p of d.points) {
+    const own = !!q && s.type !== 'hist' && s.x === q.x && s.ys.length === 1 && s.ys[0] === q.y;
+    if (own && q.title && !d.repeats) d.title = q.title;
+    if (s.type !== 'line' && s.type !== 'scatter') return d;
+    d.fits = fitsFor(t, s, d, own ? q.fit : null);
+    if (own && s.type === 'scatter' && q.spot >= 0 && d.points.length <= 60) for (const p of d.points) {
       const r = t.rows[p.row]; p.spot = typeof r[q.spot] === 'string' ? r[q.spot].toLowerCase() : 'above';
       p.label = q.label >= 0 && r[q.label] ? String(r[q.label]) : `(${r[q.x]}, ${r[q.y]})`;
     }
     return d;
   }
+
+  // The lines to draw: the ones the file states, or one fitted here to each data set.
+  const fitKind = (t, s) => s.fit || (t.spec && t.spec.fit || t.fits && t.fits.size ? 'file' : 'none');
+  function fitsFor(t, s, d, stated) {
+    const kind = fitKind(t, s), xc = t.cols[s.x], out = []; if (kind === 'none' || xc.type !== 'number') return out;
+    const split = s.split >= 0 && s.ys.length === 1, of = split ? topGroups(t, s.split, 8).of : null, sets = new Map();
+    for (const y of s.ys) for (const r of t.rows) { const p = { x: num(r[s.x], xc), y: num(r[y], t.cols[y]) }; if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) continue; const k = split ? of(catOf(r[s.split])) : nameOf(t.cols[y]); if (!sets.has(k)) sets.set(k, []); sets.get(k).push(p); }
+    const range = a => [a.reduce((m, q) => Math.min(m, q.x), Infinity), a.reduce((m, q) => Math.max(m, q.x), -Infinity)];
+    if (kind === 'file') {
+      if (stated) out.push({ ...stated, name: '', range: range([...sets.values()].flat()) });
+      if (split && t.split === s.split && t.fits) for (const [k, f] of t.fits) if (sets.has(k)) out.push({ ...f, name: k, range: range(sets.get(k)) });
+      return out;
+    }
+    const failed = []; let left = 0;
+    for (const [k, a] of sets) { if (k === 'Other' && split) continue; const f = leastSquares(a, kind); if (f) { left += f.skipped; out.push({ ...f, name: sets.size > 1 ? k : '', range: range(kind === 'inv' ? a.filter(q => q.x > 0) : a) }); } else failed.push(k); }
+    if (out.length) d.notes.push(`Fitted here by least squares to ${sets.size > 1 ? 'the rows of each data set' : plural(out[0].n, 'row')}${kind === 'zero' ? ', forced through zero' : kind === 'inv' ? ', each row weighted by 1/x' : ''}. R² is 1 − the ${kind === 'inv' ? 'weighted ' : ''}variation left over ÷ the variation around the mean.`);
+    if (left) d.notes.push(`${plural(left, 'row')} at zero or below cannot be weighted by 1/x and ${left === 1 ? 'is' : 'are'} not in the fit.`);
+    if (failed.length) d.notes.push('A fit needs at least two different x values.');
+    return out;
+  }
+  // Reads x off a fitted line, for the unknowns of a calibration.
+  function readX(fit, y) { const x = (y - fit.intercept) / fit.slope; return Number.isFinite(x) ? { y, x, inside: x >= fit.range[0] && x <= fit.range[1] } : null; }
 
   function niceStep(raw) {
     const p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p;
@@ -786,15 +970,16 @@
     if (kids) { out.view = 'diagram'; out.why = `Its parts are nested under “${kids}”, so it opened as a diagram.`; return out; }
     const all = leaves(root);
     for (const b of tables) {
-      const t = tableAt(root, b.path); if (!t.spec || leaves(get(root, b.path.slice(0, t.spec.at))) / all < 0.5) continue;
+      if (tables[0].all && b !== tables[0] && tables[0].path.every((k, i) => b.path[i] === k)) continue;   // one of the sets already shown together
+      const t = tableAt(root, b.path, b.all); if (!t.spec || leaves(get(root, b.path.slice(0, t.spec.at))) / all < 0.5) continue;
       tables.splice(tables.indexOf(b), 1); tables.unshift(b);
       out.view = 'chart'; out.why = `It describes its own chart, ${nameOf(t.cols[t.spec.y])} against ${nameOf(t.cols[t.spec.x])}, so it opened as one.`; return out;
     }
     const best = tables[0];
     if (best && best.leaves / all >= 0.5) {
-      const t = tableAt(root, best.path), c = suggestChart(t);
+      const t = tableAt(root, best.path, best.all), c = suggestChart(t);
       const rows = plural(t.rows.length, 'row');
-      if (c && c.strong) { out.view = 'chart'; out.why = c.type === 'line' ? `It has ${rows} with numbers over ${t.cols[c.x].label === POSITION ? 'their position' : t.cols[c.x].label}, so it opened as a chart.` : `It has ${rows}, each with a name and a number, so it opened as a chart.`; if (t.kind === 'list') out.why = `It is a list of ${plural(t.rows.length, 'number')}, so it opened as a chart.`; }
+      if (c && c.strong) { out.view = 'chart'; out.why = c.type === 'line' ? `It has ${rows} with numbers over ${t.cols[c.x].label === POSITION ? 'their position' : t.cols[c.x].label}, so it opened as a chart.` : `It has ${rows}, each with a name and a number, so it opened as a chart.`; if (t.kind === 'series') out.why = `It holds ${plural(t.sets, 'data set')} over ${t.cols[c.x].label}, so it opened as a chart.`; if (t.kind === 'list') out.why = `It is a list of ${plural(t.rows.length, 'number')}, so it opened as a chart.`; }
       else { out.view = 'table'; out.why = `It has ${rows} that share the same fields, so it opened as a table.`; }
       return out;
     }
@@ -802,7 +987,7 @@
     return out;
   }
 
-  return { parse, JsonError, stringify, scalar, stats, leaves, brief, search, pathStr, get, isBox, isMap, isArr, sizeOf, typeOf, plural,
+  return { nameOf, parse, parseDelimited, looksDelimited, read, errorOf, isErr, fitKind, leastSquares, readX, JsonError, stringify, scalar, stats, leaves, brief, search, pathStr, get, isBox, isMap, isArr, sizeOf, typeOf, plural,
     tableKind, toTable, tableAt, findTables, toCSV, compare, num, dateMs, suggestChart, chartData, AGGNAME, catOf, ticks, logTicks, timeTicks, fmt, fmtTick,
     findNetwork, suggest, POSITION };
 });

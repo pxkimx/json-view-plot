@@ -70,10 +70,11 @@
     }
     const act = (g, f) => { g.addEventListener('click', () => { if (!c.wasDrag()) f(); }); g.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); f(); } }); };
     draw(); const fit = (min = 0.55) => c.fit(...bounds, 1.15, min); fit();
-    return { redraw: () => draw(), fit: () => fit(0.05), zoom: c.zoom, svg: () => picture(c, bounds) };
+    return { redraw: () => draw(), fit: () => fit(0.05), start: () => fit(), zoom: c.zoom, svg: () => picture(c, bounds) };
   }
 
   /* ---------- nodes and links ---------- */
+  let arrows = 0;                                                // two networks on one page need their own arrowheads
   function network(box, net, hooks) {
     const c = canvas(box), CAP = 500, all = net.nodes; let keep = all.map((n, i) => i);
     if (all.length > CAP) keep = keep.sort((a, b) => all[b].deg - all[a].deg).slice(0, CAP);
@@ -90,9 +91,9 @@
       heat *= 0.985;
     }
     const box4 = () => { let a = Infinity, b = Infinity, x = -Infinity, y = -Infinity; for (const n of N) { const w = Math.min(90, width(n.label) / 2); a = Math.min(a, n.x - w - 8); x = Math.max(x, n.x + w + 8); b = Math.min(b, n.y - 22); y = Math.max(y, n.y + 38); } return [a, b, x, y]; };
-    let parts = [];
+    let parts = []; const arrow = 'arrow' + ++arrows;
     function build() {
-      const p = palette(); c.g.replaceChildren(); const id = 'arrow'; const defs = el('defs', {}, c.g), m = el('marker', { id, viewBox: '0 0 8 8', refX: 7, refY: 4, markerWidth: 7, markerHeight: 7, orient: 'auto' }, defs); el('path', { d: 'M0 0L8 4L0 8z', fill: p.dim }, m);
+      const p = palette(); c.g.replaceChildren(); const id = arrow; const defs = el('defs', {}, c.g), m = el('marker', { id, viewBox: '0 0 8 8', refX: 7, refY: 4, markerWidth: 7, markerHeight: 7, orient: 'auto' }, defs); el('path', { d: 'M0 0L8 4L0 8z', fill: p.dim }, m);
       const color = n => n.group === null ? p.series[0] : top.includes(n.group) ? p.series[top.indexOf(n.group)] : p.other;
       const lines = E.map(e => ({ e, l: el('path', { stroke: p.axis, 'stroke-width': 1.5, fill: 'none', ...(net.directed ? { 'marker-end': `url(#${id})` } : {}) }, c.g) }));
       const dots = N.map(n => {
@@ -120,7 +121,7 @@
     if (!calm) { let stop = () => { heat = Math.min(heat, 0.049); }; box.addEventListener('pointerdown', stop, { once: true }); box.addEventListener('wheel', stop, { once: true, passive: true }); frame = requestAnimationFrame(tick); }
     hooks.count(`${J.plural(N.length, 'node')}, ${J.plural(E.length, 'link')}`);
     hooks.legend(order.length > 1 ? top.map((name, i) => ({ name, slot: i })).concat(order.length > 3 ? [{ name: 'Other', slot: -1 }] : []) : []);
-    return { redraw: build, fit, zoom: c.zoom, svg: () => picture(c, box4()), note: all.length > CAP ? `Showing the ${CAP} nodes with the most links, of ${all.length.toLocaleString('en-US')}.` : '' };
+    return { redraw: build, fit, start: fit, zoom: c.zoom, svg: () => picture(c, box4()), note: all.length > CAP ? `Showing the ${CAP} nodes with the most links, of ${all.length.toLocaleString('en-US')}.` : '' };
   }
 
   function picture(c, [x0, y0, x1, y1]) {                       // a copy to save, always on a plain background

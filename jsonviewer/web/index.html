@@ -38,12 +38,12 @@
   <section class="drop" id="drop">
     <div class="drop-head">
       <svg viewBox="0 0 48 48" aria-hidden="true"><path d="M24 6v24m0 0-9-9m9 9 9-9M8 32v7a3 3 0 0 0 3 3h26a3 3 0 0 0 3-3v-7"/></svg>
-      <div><strong>Drop a JSON file here</strong><span>or anywhere in this window</span></div>
+      <div><strong>Drop a JSON or CSV file here</strong><span>or anywhere in this window</span></div>
       <button class="btn primary" id="browse">Choose file…</button>
     </div>
-    <label for="paste">Or paste JSON</label>
+    <label for="paste">Or paste JSON, or cells from a spreadsheet</label>
     <textarea id="paste" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder='{ "paste": "your code here" }'></textarea>
-    <div class="drop-foot"><button class="btn primary" id="view-paste" disabled>View it</button><span id="paste-hint">Pasted JSON opens straight away.</span></div>
+    <div class="drop-foot"><button class="btn primary" id="view-paste" disabled>View it</button><span id="paste-hint">Pasted text opens straight away.</span></div>
     <div class="samples"><span>Try an example</span><div id="samples"></div></div>
     <p class="credit">Free and open source. Made by <a href="https://paul-h-kim.com/software/json-viewer" target="_blank" rel="noopener">Paul H. Kim</a>. <a href="https://github.com/pxkimx/json-viewer" target="_blank" rel="noopener">Code on GitHub</a></p>
   </section>
@@ -56,7 +56,9 @@
       <div class="src-head"><strong>Source</strong><span id="src-state"></span></div>
       <div class="src-body"><pre id="gutter" aria-hidden="true"></pre><textarea id="code" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off" aria-label="JSON source"></textarea></div>
     </aside>
-    <section id="view" role="tabpanel"></section>
+    <div id="src-size" class="divider" hidden role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize the source" title="Drag to resize. Double-click for the usual size."></div>
+    <section id="fault" hidden></section>
+    <div id="layout"></div>
   </div>
   <div id="inspector" hidden></div>
 </div>
@@ -64,7 +66,7 @@
 <div id="overlay" hidden><div>Drop to open</div></div>
 <div id="tip" hidden></div>
 <div id="toast" role="status" aria-live="polite"></div>
-<input type="file" id="file" hidden accept=".json,.jsonl,.ndjson,.geojson,.jsonc,.json5,.ipynb,.cyjs,.topojson,.har,.webmanifest,.map,.txt,application/json,text/plain">
+<input type="file" id="file" hidden accept=".json,.csv,.tsv,.tab,.jsonl,.ndjson,.geojson,.jsonc,.json5,.ipynb,.cyjs,.topojson,.har,.webmanifest,.map,.txt,application/json,text/csv,text/tab-separated-values,text/plain">
 <script src="core.js"></script>
 <script src="samples.js"></script>
 <script src="charts.js"></script>

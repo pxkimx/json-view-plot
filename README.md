@@ -1,11 +1,11 @@
 # JSON Viewer
 
-Drop a JSON file or paste some JSON, and it opens in the view that fits the data: a tree, a table, a chart, a
-diagram or clean text. Everything happens on your computer; nothing is uploaded.
+Drop a JSON or CSV file, or paste JSON or spreadsheet cells, and it opens in the view that fits the data: a tree, a
+table, a chart, a diagram or clean text. Up to six panes show different views of the same file side by side. Everything happens on your computer; nothing is uploaded.
 
 **Use it now, or download the Mac app: https://paul-h-kim.com/software/json-viewer**
 
-![JSON Viewer with the source on the left and the same data as a line chart on the right](docs/screenshot.jpg)
+![JSON Viewer with a calibration chart, a table and a tree of the same file in three panes](docs/screenshot.jpg)
 
 The data in the picture and in the built-in examples is made up.
 
@@ -19,6 +19,29 @@ The data in the picture and in the built-in examples is made up.
 | **Diagram** | nested parts, or lists of nodes and links | linked cards, or a network you can drag; save as PNG or SVG |
 | **Text** | never by itself | tidy or compact the JSON, sort names, copy or save |
 
+## Panes
+
+The **Panes** buttons show one, two, three or four views at once, and each pane can be split again, up to six. Drag the
+divider between two panes to resize them, double-click it for equal sizes, or focus it and use the arrow keys. Drag the
+top edge of a pane onto another to swap the two. Choosing a value in one pane shows the same place in the tree and table
+panes; so does clicking a dot in a chart.
+
+## Several data sets in one chart
+
+Data sets kept apart in a file are drawn together, one colour each: `series: [{name, points: [...]}, ...]`, lists under
+different names, Plotly traces, or Chart.js `labels` with `datasets`. **Data** at the top of the pane still opens each
+one alone.
+
+## Error bars, fits and calibration
+
+- **Error bars** come from a column such as `sd`, `sem` or `area_sd`, or from the SD or SEM of repeated rows
+- **Fit** draws a least-squares line for each data set, free, through zero, or weighted by 1/x, with its equation and R².
+  R² is always 1 − (variation left over ÷ variation around the mean), also for a line through zero, where some programs
+  use another definition and show a higher number
+- **Find x from y** reads unknowns off the line and says when one lies outside the points the line rests on
+
+The tests compare the fits with numpy's.
+
 ## Charts that describe themselves
 
 When the file says how its chart should look, the chart follows it. The viewer looks around the data points for:
@@ -26,7 +49,7 @@ When the file says how its chart should look, the chart follows it. The viewer l
 - a title: `title`
 - axis labels and units: `axes: {x: {label, units}, y: {...}}`, `x_axis` / `y_axis`, `xlabel` / `ylabel`, or a Plotly `layout`
 - a straight line to draw: `best_fit_line`, `trendline`, `regression` or `fit`, with a `slope` and `intercept` or an
-  `equation` such as `y = 2.1 x + 0.3`. The viewer draws the line the file states; it does not fit one itself
+  `equation` such as `y = 2.1 x + 0.3`. This line is drawn as stated; choose another under **Fit** to have one calculated
 - where each point's label goes: `label_position`, such as `above right`
 
 A label is only used when it is clear which column it belongs to.
@@ -34,6 +57,8 @@ A label is only used when it is clear which column it belongs to.
 ## What it reads
 
 - JSON, and JSON Lines (one value per line)
+- CSV with commas, semicolons, tabs or bars, and cells copied from Excel or another spreadsheet. The Text view turns them
+  into JSON. It says how it read commas inside numbers, which lines above the table it left out, and what it took as empty
 - JSON that is not quite strict: comments, trailing commas, single quotes, names without quotes, Python's `None` and
   `True`, a Markdown code fence, or `const data = {...};`. It tells you what was not strict, and the Text view gives a
   strict version

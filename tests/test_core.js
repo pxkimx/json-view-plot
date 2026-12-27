@@ -85,7 +85,7 @@ test('the view fits the data', () => {
 test('chart numbers', () => {
   const t = J.toTable(p('[{"g":"a","v":1},{"g":"a","v":3},{"g":"b","v":10},{"g":"b","v":null}]'));
   const s = J.suggestChart(t); assert.equal(s.type, 'bar');
-  let d = J.chartData(t, s); assert.deepEqual(d.bars, [{ label: 'b', value: 10, n: 1 }, { label: 'a', value: 2, n: 2 }]); assert.equal(d.title, 'Average v by g'); assert.match(d.notes[0], /1 row/);
+  let d = J.chartData(t, s); assert.deepEqual(d.bars, [{ label: 'b', value: 10, n: 1, e: null }, { label: 'a', value: 2, n: 2, e: null }]); assert.equal(d.title, 'Average v by g'); assert.match(d.notes[0], /1 row/);
   d = J.chartData(t, { ...s, agg: 'sum' }); assert.equal(d.bars[1].value, 4);
   const h = J.toTable(p(JSON.stringify(Array.from({ length: 200 }, (_, i) => (i * 37) % 101))));
   d = J.chartData(h, { type: 'hist', x: 1, ys: [1] }); assert.equal(d.bins.reduce((a, b) => a + b.n, 0), 200);
@@ -99,10 +99,10 @@ test('a file that describes its own chart is drawn as it says', () => {
   const cal = { diagram: { title: 'Curve', axes: { x: { label: 'Concentration', units: 'mg/L' }, y: { label: 'Peak area', units: 'counts' } }, points: pts, best_fit_line: { equation: 'y = 20.2 x', slope: { value: 20.2, units: 'u' }, intercept: { value: 0 }, label_position: 'below the line near x = 1.5' } } };
   let c = chart(cal);
   assert.deepEqual([c.view, c.d.type, c.d.title, c.d.xLabel, c.d.yLabel], ['chart', 'scatter', 'Curve', 'Concentration (mg/L)', 'Peak area (counts)']);
-  assert.deepEqual(c.d.fit, { slope: 20.2, intercept: 0, text: 'y = 20.2 x', below: true, near: 1.5 });
+  assert.deepEqual(c.d.fits, [{ slope: 20.2, intercept: 0, text: 'y = 20.2 x', below: true, near: 1.5, name: '', range: [0, 2] }]);
   assert.deepEqual(c.d.points.map(q => [q.label, q.spot]), [['(0, 0)', 'above right'], ['(1, 21)', 'left of'], ['(2, 40)', 'above']]);
   // Other columns keep their own names: the file's title and line are not about them.
-  const swapped = J.chartData(c.t, { ...c.s, x: 1, ys: [0] }); assert.equal(swapped.title, 'Concentration against Peak area'); assert.equal(swapped.fit, undefined);
+  const swapped = J.chartData(c.t, { ...c.s, x: 1, ys: [0] }); assert.equal(swapped.title, 'Concentration against Peak area'); assert.deepEqual(swapped.fits, []);
   // Labels written other ways.
   const data = [{ x: 1, y: 5 }, { x: 2, y: 7 }, { x: 3, y: 6 }], labels = o => { const q = chart(o); return [q.view, q.d.type, q.d.xLabel, q.d.yLabel]; };
   assert.deepEqual(labels({ xlabel: 'Time (h)', ylabel: 'OD', data }), ['chart', 'line', 'Time (h)', 'OD']);
@@ -120,6 +120,65 @@ test('a file that describes its own chart is drawn as it says', () => {
   assert.equal(fit({ equation: 'y = 2x^2 + 3x' }), undefined); assert.equal(fit({ slope: 2 }), undefined); assert.equal(fit({ equation: 'y = 2 ln(x)' }), undefined);
   // A small chart inside a larger file does not take over the view.
   assert.equal(J.suggest(p(JSON.stringify({ main: Array.from({ length: 50 }, (_, i) => ({ id: i, name: 'n' + i, note: 'm' + i })), c: { xlabel: 'a', ylabel: 'b', data } }))).view, 'table');
+});
+const open = (o, name) => { const r = J.read(typeof o === 'string' ? o : JSON.stringify(o), name), g = J.suggest(r.value), b = g.tables[0], t = b && J.tableAt(r.value, b.path, b.all), s = t && J.suggestChart(t); return { r, g, b, t, s, d: s && J.chartData(t, s) }; };
+const near = (a, b, e = 1e-9) => assert.ok(Math.abs(a - b) <= e * Math.max(1, Math.abs(b)), `${a} is not ${b}`);
+test('several data sets are drawn together', () => {
+  const A = [[0, 1], [1, 2], [2, 4]], B = [[0, 1], [1, 3], [2, 9]], xy = a => a.map(([x, y]) => ({ x, y })), col = (a, i) => a.map(r => r[i]);
+  const shapes = {
+    records: { title: 'Growth', xlabel: 'h', ylabel: 'OD', series: [{ name: 'A', points: xy(A) }, { name: 'B', points: xy(B) }] },
+    plotly: { data: [{ name: 'A', x: col(A, 0), y: col(A, 1) }, { name: 'B', x: col(B, 0), y: col(B, 1) }], layout: { xaxis: { title: 'h' }, yaxis: { title: 'OD' } } },
+    map: { xlabel: 'h', ylabel: 'OD', A: xy(A), B: xy(B) },
+    pairs: { xlabel: 'h', ylabel: 'OD', sets: [{ name: 'A', data: A }, { name: 'B', data: B }] },
+    chartjs: { xlabel: 'h', ylabel: 'OD', labels: [0, 1, 2], datasets: [{ label: 'A', data: col(A, 1) }, { label: 'B', data: col(B, 1) }] },
+  };
+  for (const [k, o] of Object.entries(shapes)) {
+    const c = open(o); assert.deepEqual([c.g.view, c.b.all, c.d.type, c.d.xLabel, c.d.yLabel], ['chart', true, 'line', 'h', 'OD'], k);
+    assert.deepEqual(c.d.series.map(q => [q.name, q.points.map(z => z.y)]), [['A', [1, 2, 4]], ['B', [1, 3, 9]]], k);
+    const last = c.t.rows.length - 1, y = c.s.ys[0]; assert.equal(J.get(c.r.value, c.t.cellPath(last, y)), 9, k); assert.equal(J.get(c.r.value, c.t.cellPath(last, c.s.x)), 2, k); assert.ok(J.get(c.r.value, c.t.rowPath(last)) !== undefined, k);
+  }
+  const own = open({ series: [{ name: 'A', points: xy(A), fit: { slope: 2, intercept: 1 } }, { name: 'B', points: xy(B), fit: { equation: 'y = 4x' } }] }); assert.deepEqual(own.d.fits.map(f => [f.name, f.slope, f.intercept]), [['A', 2, 1], ['B', 4, 0]]);
+  // Orders with items, people with tags and vectors are not data sets of one chart.
+  assert.notEqual(open([{ id: 1, items: [{ price: 1, qty: 2 }, { price: 3, qty: 4 }] }, { id: 2, items: [{ price: 5, qty: 1 }, { price: 3, qty: 1 }] }]).g.view, 'chart');
+  assert.equal(open([{ name: 'a', tags: [1, 2] }, { name: 'b', tags: [3, 4] }]).g.view, 'table');
+});
+test('CSV and spreadsheet cells', () => {
+  const T = (t, n) => { const r = J.read(t, n); return { rows: r.value.map(m => Object.fromEntries(m)), notes: r.notes.join(' '), format: r.format }; };
+  let c = T('a,b\n1,2\n3,4'); assert.deepEqual(c.rows, [{ a: 1, b: 2 }, { a: 3, b: 4 }]); assert.equal(c.format, 'CSV');
+  assert.deepEqual(T('name\tdose\r\nA\t1\r\nB\t\r\n').rows, [{ name: 'A', dose: 1 }, { name: 'B', dose: null }]);
+  assert.deepEqual(T('x,y\n"a, ""b""\nc",1\nd,2', 'f.csv').rows, [{ x: 'a, "b"\nc', y: 1 }, { x: 'd', y: 2 }]);
+  c = T('x;y\n1,5;0,25\n2,5;3', 'f.csv'); assert.deepEqual(c.rows, [{ x: 1.5, y: 0.25 }, { x: 2.5, y: 3 }]); assert.match(c.notes, /decimal points: “1,5” is 1.5/);
+  c = T('dose\tarea\n1\t12,000\n2\t1,250,000'); assert.deepEqual(c.rows.map(r => r.area), [12000, 1250000]); assert.match(c.notes, /thousands/);
+  c = T('plate,code,n\nA,007,1\nB,012,NA', 'f.csv'); assert.deepEqual(c.rows, [{ plate: 'A', code: '007', n: 1 }, { plate: 'B', code: '012', n: null }]); assert.match(c.notes, /“NA” among numbers is read as empty/);
+  assert.deepEqual(T('gene,2020,2021\na,1,2\nb,3,4', 'f.csv').rows[0], { gene: 'a', 2020: 1, 2021: 2 });
+  c = T('A,1\nB,2', 'f.csv'); assert.deepEqual(c.rows, [{ 'Column 1': 'A', 'Column 2': 1 }, { 'Column 1': 'B', 'Column 2': 2 }]); assert.match(c.notes, /No column names/);
+  assert.deepEqual(T('5,6\n7,8').rows, [{ 'Column 1': 5, 'Column 2': 6 }, { 'Column 1': 7, 'Column 2': 8 }]);
+  c = T('Plate reader export\n\nwell,od,od\nA1,0.5,1\nA2,0.7,2', 'f.csv'); assert.deepEqual(c.rows[0], { well: 'A1', od: 0.5, 'od (2)': 1 }); assert.match(c.notes, /1 line above the table was left out/);
+  assert.equal(J.read('id,n\n12345678901234567890,1\n12345678901234567891,2').value[0].get('id'), 12345678901234567890n);
+  assert.deepEqual(T('a,ok\n1,TRUE\n2,false').rows.map(r => r.ok), [true, false]);
+  assert.throws(() => J.read('a,b\n"x,1', 'f.csv'), /not closed/);
+  // Broken JSON keeps its own message; JSON in a .txt stays JSON.
+  for (const t of ['{"a": 1,\n"b": 2,,\n"c": 3}', '"a": 1,\n"b": 2,', 'hello', 'one, two']) assert.throws(() => J.read(t), J.JsonError);
+  assert.equal(J.read('[1,2]', 'x.txt').format, 'JSON');
+  const o = open('conc,area_mean,area_sd\n1,10,1\n2,21,2\n4,39,2', 'cal.csv'); assert.deepEqual([o.g.view, o.d.type, o.d.series.length, o.d.series[0].points.map(q => q.e)], ['chart', 'line', 1, [1, 2, 2]]);
+});
+// numpy.polyfit on the same points (1/x: w = sqrt(1/x)), 2026-12-27
+const FITS = [['line', 1.9850709083940206, 0.2856266768877056, 0.9997891157807879], ['zero', 1.9933663366336631, 0, 0.999748127234937], ['inv', 1.9990976975731178, 0.07990043559427608, 0.9996265033878107]];
+test('fits agree with numpy', () => {
+  const pts = [[1, 2.1], [2, 3.9], [5, 10.4], [10, 19.8], [20, 41], [50, 99.2]].map(([x, y]) => ({ x, y }));
+  for (const [k, m, b, r] of FITS) { const f = J.leastSquares(pts, k); near(f.slope, m); near(f.intercept, b); near(f.r2, r); }
+  assert.equal(J.leastSquares([{ x: 1, y: 2 }, { x: 1, y: 3 }]), null); assert.equal(J.leastSquares([{ x: 0, y: 1 }, ...pts], 'inv').skipped, 1);
+  const c = open({ xlabel: 'c', ylabel: 'a', data: pts }), d = J.chartData(c.t, { ...c.s, fit: 'line' }); near(d.fits[0].slope, FITS[0][1]); assert.match(d.notes.join(), /6 rows/);
+  const u = J.readX(d.fits[0], 41); near(u.x, (41 - FITS[0][2]) / FITS[0][1]); assert.equal(u.inside, true); assert.equal(J.readX(d.fits[0], 500).inside, false);
+});
+test('error bars', () => {
+  const reps = open([{ dose: 1, y: 1 }, { dose: 1, y: 2 }, { dose: 1, y: 4 }, { dose: 2, y: 5 }, { dose: 2, y: 7 }, { dose: 3, y: 9 }]); assert.equal(reps.d.series[0].points[0].e, null);
+  let d = J.chartData(reps.t, { ...reps.s, err: 'sd' }); near(d.series[0].points[0].e, 1.5275252316519465); assert.equal(d.series[0].points[2].e, null);
+  d = J.chartData(reps.t, { ...reps.s, err: 'sem' }); near(d.series[0].points[0].e, 0.8819171036881968);
+  const of = (o, y) => { const t = J.toTable(p(JSON.stringify(o))), j = n => t.cols.findIndex(c => c.label === n), e = J.errorOf(t, j(y)); return e < 0 ? null : t.cols[e].label; };
+  assert.equal(of([{ x: 1, y: 5, sd: 0.3 }, { x: 2, y: 7, sd: 0.4 }], 'y'), 'sd');
+  const two = [{ hour: 1, od_mean: 5, od_sd: 0.3, ph_mean: 7, ph_sd: 1 }, { hour: 2, od_mean: 6, od_sd: 0.3, ph_mean: 7, ph_sd: 1 }]; assert.equal(of(two, 'ph_mean'), 'ph_sd'); assert.equal(of(two, 'od_mean'), 'od_sd');
+  assert.equal(of([{ hour: 1, a: 5, b: 3, sd: 1 }, { hour: 2, a: 5, b: 3, sd: 1 }], 'a'), null);
 });
 test('ticks', () => {
   assert.deepEqual(J.ticks(0, 97), [0, 20, 40, 60, 80, 100]);

@@ -20,8 +20,10 @@
     links: [[1, 2], [2, 3], [3, 4], [3, 5], [5, 6], [5, 7], [6, 8], [7, 8], [8, 9], [9, 10]].map(([source, target]) => ({ source, target })) };
   const lines = [['info', 'Run started', 12], ['info', 'Plate loaded', 840], ['warn', 'Lamp still warming up', 2210], ['info', 'Reading wells', 4105], ['error', 'Well C7 out of range', 390], ['info', 'Run finished', 95]]
     .map(([level, message, ms], i) => JSON.stringify({ time: `2026-12-01T09:${String(12 + i * 3).padStart(2, '0')}:00Z`, level, message, duration_ms: ms })).join('\n');
+  const wave = [0.9, -0.4, 0.6, -1.1, 0.5, -0.7, 0.8], cal = ['concentration_ug_ml,peak_area_mean,peak_area_sd'].concat([0.5, 1, 2, 5, 10, 20, 50].map((c, i) => [c, Math.round(4180 * c + 310 + wave[i] * (90 + 38 * c)), Math.round(120 + 95 * c)].join(','))).join('\n');
   window.SAMPLES = [
     { name: 'Growth curves', file: 'growth-curves.json', text: JSON.stringify(growth, null, 2) },
+    { name: 'Calibration in CSV', file: 'calibration.csv', text: cal },
     { name: 'Sample list', file: 'samples.json', text: JSON.stringify({ project: 'Pilot', samples }, null, 2) },
     { name: 'Settings file', file: 'settings.json', text: JSON.stringify(settings, null, 2) },
     { name: 'Workflow network', file: 'workflow.json', text: JSON.stringify(workflow, null, 2) },
